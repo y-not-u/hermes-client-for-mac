@@ -14,7 +14,14 @@ struct ProfileIconPicker: View {
     @State private var custom = ""
     @State private var query = ""
     @State private var category: String?
+    @State private var groups: [EmojiGroup] = Self.allGroups
     @FocusState private var customFocused: Bool
+
+    private struct EmojiGroup: Identifiable, Equatable {
+        var id: String { category }
+        let category: String
+        let emojis: [String]
+    }
 
     private static let recent: [String] = [
         "🤖", "🧠", "🦊", "🐱", "🐶", "🐼", "🚀", "⭐️",
@@ -23,15 +30,10 @@ struct ProfileIconPicker: View {
 
     private let columns = Array(repeating: GridItem(.fixed(30), spacing: 2), count: 8)
     private static let categoryOrder = EmojiCatalog.categories
+    private static let allGroups: [EmojiGroup] = group(EmojiCatalog.entries, by: categoryOrder)
 
-    private var searchResults: [EmojiCatalog.Entry] {
-        EmojiCatalog.search(query)
-    }
-
-    private var visibleEntries: [EmojiCatalog.Entry] {
-        let base = searchResults
-        guard let category, query.trimmingCharacters(in: .whitespaces).isEmpty else { return base }
-        return base.filter { $0.category == category }
+    private var isQueryEmpty: Bool {
+        query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     var body: some View {
@@ -57,22 +59,38 @@ struct ProfileIconPicker: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                        grid(Self.recent, header: "常用")
+                    if isQueryEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            sectionHeader("常用")
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+                                ForEach(Self.recent, id: \.self) { emoji in
+                                    emojiButton(emoji)
+                                }
+                            }
+                        }
                         Divider()
                     }
 
                     categoryBar
 
-                    if visibleEntries.isEmpty {
+                    if groups.isEmpty {
                         Text("没有匹配的 emoji，可直接在上方输入框粘贴任意 emoji")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 12)
                     } else {
-                        ForEach(Package.group(visibleEntries, by: Self.categoryOrder), id: \.category) { group in
-                            grid(group.entries.map(\.emoji), header: group.category)
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
+                            ForEach(groups) { group in
+                                Section {
+                                    ForEach(group.emojis, id: \.self) { emoji in
+                                        emojiButton(emoji)
+                                    }
+                                } header: {
+                                    sectionHeader(group.category)
+                                        .padding(.top, group.id == groups.first?.id ? 0 : 6)
+                                }
+                            }
                         }
                     }
                 }
@@ -96,6 +114,14 @@ struct ProfileIconPicker: View {
         }
         .padding(12)
         .frame(width: 288)
+        .onChange(of: query) { _, _ in
+            refreshGroups()
+        }
+        .onChange(of: category) { _, _ in
+            if isQueryEmpty {
+                refreshGroups()
+            }
+        }
     }
 
     private var categoryBar: some View {
@@ -121,29 +147,53 @@ struct ProfileIconPicker: View {
         }
     }
 
-    private func grid(_ emojis: [String], header: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(header)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-            LazyVGrid(columns: columns, spacing: 2) {
-                ForEach(emojis, id: \.self) { emoji in
-                    Button {
-                        onApply(emoji)
-                        dismiss()
-                    } label: {
-                        Text(emoji)
-                            .font(.system(size: 17))
-                            .frame(width: 30, height: 30)
-                            .background(
-                                current == emoji ? Color.accentColor.opacity(0.18) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(emoji)
-                }
-            }
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func emojiButton(_ emoji: String) -> some View {
+        Button {
+            onApply(emoji)
+            dismiss()
+        } label: {
+            Text(emoji)
+                .font(.system(size: 17))
+                .frame(width: 30, height: 30)
+                .background(
+                    current == emoji ? Color.accentColor.opacity(0.18) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(emoji)
+    }
+
+    private func refreshGroups() {
+        groups = Self.filteredGroups(query: query, category: category)
+    }
+
+    private static func filteredGroups(query: String, category: String?) -> [EmojiGroup] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            guard let category else { return allGroups }
+            return allGroups.filter { $0.category == category }
+        }
+        return group(EmojiCatalog.search(trimmed), by: categoryOrder)
+    }
+
+    /// Group entries by the fixed category order, preserving the catalog order
+    /// inside each group.
+    private static func group(_ entries: [EmojiCatalog.Entry], by order: [String]) -> [EmojiGroup] {
+        var buckets: [String: [String]] = [:]
+        for entry in entries {
+            buckets[entry.category, default: []].append(entry.emoji)
+        }
+        return order.compactMap { category in
+            guard let emojis = buckets[category], !emojis.isEmpty else { return nil }
+            return EmojiGroup(category: category, emojis: emojis)
         }
     }
 
@@ -152,19 +202,6 @@ struct ProfileIconPicker: View {
         custom = String(emoji)
         onApply(String(emoji))
         dismiss()
-    }
-}
-
-private enum Package {
-    /// Group entries by the fixed category order, preserving the catalog order
-    /// inside each group.
-    static func group(_ entries: [EmojiCatalog.Entry], by order: [String]) -> [(category: String, entries: [EmojiCatalog.Entry])] {
-        var buckets: [String: [EmojiCatalog.Entry]] = [:]
-        for entry in entries { buckets[entry.category, default: []].append(entry) }
-        return order.compactMap { category in
-            guard let list = buckets[category], !list.isEmpty else { return nil }
-            return (category, list)
-        }
     }
 }
 

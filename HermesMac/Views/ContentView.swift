@@ -180,15 +180,17 @@ struct ProfileRail: View {
 
             // Profiles list
             ScrollView(showsIndicators: false) {
+                let badges = store.profileStatusBadges()
                 VStack(spacing: 12) {
                     ForEach(store.profiles) { profile in
+                        let status = badges[profile.name]
                         ProfileRailItem(
                             profile: profile,
                             icon: store.profileIcon(profile.name),
                             isSelected: store.selectedProfile == profile.name,
-                            hasApproval: store.profileApproval(profile.name),
-                            isBusy: store.profileBusy(profile.name),
-                            hasUnread: store.profileUnread(profile.name),
+                            hasApproval: status?.hasApproval ?? false,
+                            isBusy: status?.isBusy ?? false,
+                            hasUnread: status?.hasUnread ?? false,
                             onSelect: {
                                 Task { await store.selectProfile(profile.name) }
                             },
@@ -199,6 +201,7 @@ struct ProfileRail: View {
                                 store.setProfileIcon(emoji, for: profile.name)
                             }
                         )
+                        .equatable()
                     }
                 }
                 .padding(.vertical, 4)
@@ -214,7 +217,7 @@ struct ProfileRail: View {
     }
 }
 
-private struct ProfileRailItem: View {
+private struct ProfileRailItem: View, Equatable {
     let profile: Profile
     let icon: String?
     let isSelected: Bool
@@ -227,6 +230,15 @@ private struct ProfileRailItem: View {
 
     @State private var isHovered = false
     @State private var showingIconPicker = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.profile == rhs.profile &&
+        lhs.icon == rhs.icon &&
+        lhs.isSelected == rhs.isSelected &&
+        lhs.hasApproval == rhs.hasApproval &&
+        lhs.isBusy == rhs.isBusy &&
+        lhs.hasUnread == rhs.hasUnread
+    }
 
     var body: some View {
         Button(action: onSelect) {
@@ -350,11 +362,18 @@ private struct ProfileRailSettingsButton: View {
 struct WindowAccessor: NSViewRepresentable {
     let configure: (NSWindow) -> Void
 
+    @MainActor final class Coordinator {
+        weak var configuredWindow: NSWindow?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                configure(window)
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            if let view, let coordinator, let window = view.window {
+                configureIfNeeded(window, coordinator: coordinator)
             }
         }
         return view
@@ -362,8 +381,14 @@ struct WindowAccessor: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {
         if let window = nsView.window {
-            configure(window)
+            configureIfNeeded(window, coordinator: context.coordinator)
         }
+    }
+
+    private func configureIfNeeded(_ window: NSWindow, coordinator: Coordinator) {
+        guard window !== coordinator.configuredWindow else { return }
+        coordinator.configuredWindow = window
+        configure(window)
     }
 }
 

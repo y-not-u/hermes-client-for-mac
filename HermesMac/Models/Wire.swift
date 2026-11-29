@@ -31,7 +31,22 @@ enum JSON: Codable, Equatable, Sendable {
     var pretty: String { guard let data = try? JSONEncoder.pretty.encode(self) else { return "" }; return String(decoding: data, as: UTF8.self) }
 }
 extension JSONEncoder {
-    static var pretty: JSONEncoder { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e }
+    private static let prettyThreadKey = "com.hermes.mac.JSONEncoder.pretty"
+
+    static var pretty: JSONEncoder {
+        if let existing = Thread.current.threadDictionary[prettyThreadKey] as? JSONEncoder {
+            return existing
+        }
+        let encoder = makePrettyEncoder()
+        Thread.current.threadDictionary[prettyThreadKey] = encoder
+        return encoder
+    }
+
+    private static func makePrettyEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }
 }
 struct Profile: Identifiable, Equatable {
     var id: String { name }
@@ -74,7 +89,70 @@ struct Message: Identifiable, Equatable {
             .filter { !$0.text.isEmpty }
     }
 }
-struct ToolCall: Identifiable { let id: String; let name: String; var details: String; var complete = false }
+struct ToolCall: Identifiable, Equatable {
+    private final class FormattedCache {
+        var value: String?
+    }
+
+    let id: String
+    let name: String
+    var complete: Bool
+    private var explicitDetails: String?
+    private var rawArgs: JSON?
+    private var rawResult: JSON?
+    private var cache = FormattedCache()
+
+    init(id: String, name: String, details: String, complete: Bool = false) {
+        self.id = id
+        self.name = name
+        self.complete = complete
+        self.explicitDetails = details
+    }
+
+    init(id: String, name: String, args: JSON, complete: Bool = false) {
+        self.id = id
+        self.name = name
+        self.complete = complete
+        self.rawArgs = args
+    }
+
+    var details: String {
+        get {
+            if let explicitDetails { return explicitDetails }
+            if let cached = cache.value { return cached }
+            var formatted = rawArgs?.pretty ?? ""
+            if let rawResult {
+                formatted += "\n" + rawResult.pretty
+            }
+            cache.value = formatted
+            return formatted
+        }
+        set {
+            explicitDetails = newValue
+            rawArgs = nil
+            rawResult = nil
+            cache = FormattedCache()
+        }
+    }
+
+    mutating func appendResult(_ result: JSON) {
+        if explicitDetails != nil {
+            explicitDetails = details + "\n" + result.pretty
+        } else {
+            rawResult = result
+            cache = FormattedCache()
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.name == rhs.name
+            && lhs.complete == rhs.complete
+            && lhs.explicitDetails == rhs.explicitDetails
+            && lhs.rawArgs == rhs.rawArgs
+            && lhs.rawResult == rhs.rawResult
+    }
+}
 struct ToolActivity: Identifiable {
     let id: String
     var afterMessageID: String?

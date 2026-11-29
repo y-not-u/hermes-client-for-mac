@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import UniformTypeIdentifiers
 
 struct SentAttachment: Equatable {
@@ -77,17 +78,34 @@ struct ComposerAttachment: Identifiable {
     static let maxBytes = 10 * 1024 * 1024
     static let maxCount = 8
     static let maxTotalBytes = 32 * 1024 * 1024
+    static let thumbnailMaxPixelSize = 96
 
     let id = UUID()
     let name: String
     let data: Data
     let mimeType: String
+    let thumbnailImage: NSImage?
 
     var isImage: Bool { mimeType.hasPrefix("image/") }
 
     init(name: String, data: Data, mimeType: String) throws {
         guard data.count <= Self.maxBytes else { throw ClientError(message: "附件 \(name) 超过 10 MB 限制") }
-        self.name = name; self.data = data; self.mimeType = mimeType
+        self.name = name
+        self.data = data
+        self.mimeType = mimeType
+        self.thumbnailImage = mimeType.hasPrefix("image/") ? Self.makeThumbnailImage(from: data) : nil
+    }
+
+    private static func makeThumbnailImage(from data: Data) -> NSImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxPixelSize
+           ] as CFDictionary) {
+            return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        }
+        return NSImage(data: data)
     }
 
     @MainActor static func readFiles(from pasteboard: NSPasteboard) throws -> [ComposerAttachment] {

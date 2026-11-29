@@ -47,6 +47,8 @@ private struct ScrollViewConfigurator: NSViewRepresentable {
         private var pending: (() -> Void)?
         private var scheduled = false
         private var disposed = false
+        private weak var configuredScrollView: NSScrollView?
+        private var lastPreferOverlay: Bool?
 
         func schedule(_ action: @escaping () -> Void) {
             guard !disposed else { return }
@@ -62,22 +64,60 @@ private struct ScrollViewConfigurator: NSViewRepresentable {
             }
         }
 
-        func dispose() { disposed = true; pending = nil }
+        func canSkipUpdate(for nsView: NSView, preferOverlay: Bool) -> Bool {
+            guard let viewWindow = nsView.window,
+                  let scrollView = cachedScrollView(matching: viewWindow) else {
+                return false
+            }
+            return !needsStyleUpdate(for: scrollView, preferOverlay: preferOverlay)
+        }
+
+        func cachedScrollView(matching viewWindow: NSWindow?) -> NSScrollView? {
+            guard let scrollView = configuredScrollView,
+                  let scrollWindow = scrollView.window else {
+                return nil
+            }
+            if let viewWindow, scrollWindow !== viewWindow {
+                return nil
+            }
+            return scrollView
+        }
+
+        func needsStyleUpdate(for scrollView: NSScrollView, preferOverlay: Bool) -> Bool {
+            lastPreferOverlay != preferOverlay || !CleanScrollViewStyle.isConfigured(scrollView, preferOverlay: preferOverlay)
+        }
+
+        func recordConfigured(_ scrollView: NSScrollView, preferOverlay: Bool) {
+            configuredScrollView = scrollView
+            lastPreferOverlay = preferOverlay
+        }
+
+        func dispose() {
+            disposed = true
+            pending = nil
+            configuredScrollView = nil
+            lastPreferOverlay = nil
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        context.coordinator.schedule { [weak view] in
-            if let view { configure(from: view) }
+        let coordinator = context.coordinator
+        coordinator.schedule { [weak view, weak coordinator] in
+            if let view, let coordinator { configure(from: view, coordinator: coordinator) }
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.schedule { [weak nsView] in
-            if let nsView { configure(from: nsView) }
+        let coordinator = context.coordinator
+        if coordinator.canSkipUpdate(for: nsView, preferOverlay: preferOverlay) {
+            return
+        }
+        coordinator.schedule { [weak nsView, weak coordinator] in
+            if let nsView, let coordinator { configure(from: nsView, coordinator: coordinator) }
         }
     }
 
@@ -85,9 +125,17 @@ private struct ScrollViewConfigurator: NSViewRepresentable {
         coordinator.dispose()
     }
 
-    private func configure(from view: NSView) {
+    private func configure(from view: NSView, coordinator: Coordinator) {
+        if let cached = coordinator.cachedScrollView(matching: view.window) {
+            if coordinator.needsStyleUpdate(for: cached, preferOverlay: preferOverlay) {
+                CleanScrollViewStyle.configure(cached, preferOverlay: preferOverlay)
+                coordinator.recordConfigured(cached, preferOverlay: preferOverlay)
+            }
+            return
+        }
         guard let scrollView = findEnclosingScrollView(from: view) else { return }
         CleanScrollViewStyle.configure(scrollView, preferOverlay: preferOverlay)
+        coordinator.recordConfigured(scrollView, preferOverlay: preferOverlay)
     }
 
     private func findEnclosingScrollView(from view: NSView) -> NSScrollView? {
@@ -125,6 +173,22 @@ private struct ScrollViewConfigurator: NSViewRepresentable {
 
 /// Changes only the explicitly selected scroll view using public AppKit APIs.
 @MainActor enum CleanScrollViewStyle {
+    static func isConfigured(_ scrollView: NSScrollView, preferOverlay: Bool = true) -> Bool {
+        guard !scrollView.drawsBackground,
+              scrollView.backgroundColor == .clear,
+              !scrollView.contentView.drawsBackground,
+              scrollView.contentView.backgroundColor == .clear,
+              scrollView.autohidesScrollers else {
+            return false
+        }
+        if preferOverlay {
+            if scrollView.scrollerStyle != .overlay { return false }
+            if let vertical = scrollView.verticalScroller, vertical.scrollerStyle != .overlay { return false }
+            if let horizontal = scrollView.horizontalScroller, horizontal.scrollerStyle != .overlay { return false }
+        }
+        return true
+    }
+
     static func configure(_ scrollView: NSScrollView, preferOverlay: Bool = true) {
         // Setting these on every SwiftUI update can invalidate layout again.
         if scrollView.drawsBackground { scrollView.drawsBackground = false }

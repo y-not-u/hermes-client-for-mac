@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import HermesMac
 
@@ -49,6 +50,58 @@ import XCTest
         XCTAssertEqual(restored.state("a").drafts["first"], "edited")
         XCTAssertEqual(restored.state("a").drafts["second"], "two")
         XCTAssertEqual(restored.state("b").drafts["first"], "other service")
+    }
+
+    func testTypingDraftDoesNotInvalidateMetadataObservation() throws {
+        let suite = "HermesMacTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let local = LocalState(defaults: defaults)
+        let service = "local"
+        let draftKey = LocalState.draftKey(profile: "a", session: "s1")
+
+        final class AtomicFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set() { lock.lock(); value = true; lock.unlock() }
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+
+        let iconsChanged = AtomicFlag()
+        let pinnedChanged = AtomicFlag()
+
+        withObservationTracking {
+            _ = local.state(service).profileIcons
+        } onChange: {
+            iconsChanged.set()
+        }
+        withObservationTracking {
+            _ = local.state(service).pinnedSessions
+        } onChange: {
+            pinnedChanged.set()
+        }
+
+        local.setDraft("hello", for: draftKey, service: service)
+        local.setDraft("hello world", for: draftKey, service: service)
+        XCTAssertFalse(iconsChanged.get())
+        XCTAssertFalse(pinnedChanged.get())
+        XCTAssertEqual(local.draft(for: draftKey, service: service), "hello world")
+
+        local.update(service) { $0.profileIcons = ["a": "🚀"] }
+        XCTAssertTrue(iconsChanged.get())
+        XCTAssertTrue(pinnedChanged.get())
+
+        let pinnedInvalidatedOnPinChange = AtomicFlag()
+        withObservationTracking {
+            _ = local.state(service).pinnedSessions
+        } onChange: {
+            pinnedInvalidatedOnPinChange.set()
+        }
+        local.setDraft("more typing", for: draftKey, service: service)
+        XCTAssertFalse(pinnedInvalidatedOnPinChange.get())
+
+        local.update(service) { $0.pinnedSessions = ["a": [SessionSummary(id: "s1", title: "Pinned")]] }
+        XCTAssertTrue(pinnedInvalidatedOnPinChange.get())
     }
 
     private final class DeferredRPC: HermesRPCExecuting {

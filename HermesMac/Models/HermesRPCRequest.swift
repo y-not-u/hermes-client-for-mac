@@ -3,12 +3,12 @@ import Foundation
 /// Typed inputs for the chat/model RPC contract. Dynamic responses remain open JSON
 /// so additive server fields and snapshot receive ordinals survive transport decoding.
 enum HermesRPCRequest {
-    struct ImageInput {
+    struct ImageInput: Sendable {
         let path: String
         let mimeType: String
     }
 
-    enum FollowUpMethod: String {
+    enum FollowUpMethod: String, Sendable {
         case redirect = "session.redirect"
         case steer = "session.steer"
     }
@@ -72,15 +72,14 @@ enum HermesRPCRequest {
             params["text"] = .string(text)
             return params
         case .attach(let profile, let runtimeID, let attachment):
-            var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
-            if attachment.isImage {
-                params["filename"] = .string(attachment.name)
-                params["content_base64"] = .string(attachment.data.base64EncodedString())
-            } else {
-                params["name"] = .string(attachment.name)
-                params["data_url"] = .string("data:\(attachment.mimeType);base64," + attachment.data.base64EncodedString())
-            }
-            return params
+            return Self.attachParams(
+                profile: profile,
+                runtimeID: runtimeID,
+                filename: attachment.name,
+                mimeType: attachment.mimeType,
+                isImage: attachment.isImage,
+                data: attachment.data
+            )
         case .detachImage(let profile, let runtimeID, let path):
             var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
             params["path"] = .string(path)
@@ -90,6 +89,25 @@ enum HermesRPCRequest {
         case .approve(let runtimeID, let requestID, let choice):
             return ["session_id": .string(runtimeID), "request_id": .string(requestID), "choice": .string(choice)]
         }
+    }
+
+    static func attachParams(
+        profile: String,
+        runtimeID: String,
+        filename: String,
+        mimeType: String,
+        isImage: Bool,
+        data: Data
+    ) -> [String: JSON] {
+        var params = sessionParams(profile: profile, runtimeID: runtimeID)
+        if isImage {
+            params["filename"] = .string(filename)
+            params["content_base64"] = .string(data.base64EncodedString())
+        } else {
+            params["name"] = .string(filename)
+            params["data_url"] = .string("data:\(mimeType);base64," + data.base64EncodedString())
+        }
+        return params
     }
 
     private static func sessionParams(profile: String, runtimeID: String) -> [String: JSON] {

@@ -4,24 +4,40 @@ import Observation
 @MainActor @Observable final class Conversation {
     let key: ConversationKey
     var runtimeID: String?
-    var messages: [Message] = []
+    var messages: [Message] = [] {
+        didSet { entriesRevision &+= 1 }
+    }
     private(set) var lastSubmittedMessageID: String?
-    var toolActivities: [ToolActivity] = []
+    var toolActivities: [ToolActivity] = [] {
+        didSet { entriesRevision &+= 1 }
+    }
+    @ObservationIgnored private var entriesRevision: UInt64 = 1
+    @ObservationIgnored private var cachedEntriesRevision: UInt64 = 0
+    @ObservationIgnored private var cachedEntries: [ConversationEntry] = []
     var tools: [ToolCall] { toolActivities.flatMap(\.tools) }
     var toolCount: Int { toolActivities.reduce(0) { $0 + $1.tools.count } }
     var entries: [ConversationEntry] {
+        // Read observed properties unconditionally so @Observable registers tracking
+        // even on cache hits.
+        let currentMessages = messages
+        let currentToolActivities = toolActivities
+        if cachedEntriesRevision == entriesRevision {
+            return cachedEntries
+        }
         // Index once instead of scanning every tool group for every message.
         // Unanchored groups lead the transcript; groups for unloaded history stay hidden.
-        let activitiesByMessage = Dictionary(grouping: toolActivities, by: \.afterMessageID)
+        let activitiesByMessage = Dictionary(grouping: currentToolActivities, by: \.afterMessageID)
         var result: [ConversationEntry] = []
-        result.reserveCapacity(messages.count + toolActivities.count)
+        result.reserveCapacity(currentMessages.count + currentToolActivities.count)
         result.append(contentsOf: (activitiesByMessage[nil] ?? []).map(ConversationEntry.tools))
-        for message in messages {
+        for message in currentMessages {
             result.append(.message(message))
             if let activities = activitiesByMessage[message.id] {
                 result.append(contentsOf: activities.map(ConversationEntry.tools))
             }
         }
+        cachedEntries = result
+        cachedEntriesRevision = entriesRevision
         return result
     }
     var approvals: [Approval] = []
@@ -272,7 +288,7 @@ import Observation
                     toolActivities.append(activity)
                 }
                 if let index = toolActivities.firstIndex(where: { $0.id == activityID }) {
-                    toolActivities[index].tools.append(ToolCall(id: id, name: payload["name"].string, details: payload["args"].pretty))
+                    toolActivities[index].tools.append(ToolCall(id: id, name: payload["name"].string, args: payload["args"]))
                 }
                 // Text after tool execution belongs below the activity, even if
                 // the server did not emit an interim message boundary.
@@ -282,7 +298,7 @@ import Observation
             for index in toolActivities.indices {
                 if let toolIndex = toolActivities[index].tools.firstIndex(where: { $0.id == payload["tool_id"].string }) {
                     toolActivities[index].tools[toolIndex].complete = true
-                    toolActivities[index].tools[toolIndex].details += "\n" + payload["result"].pretty
+                    toolActivities[index].tools[toolIndex].appendResult(payload["result"])
                     break
                 }
             }

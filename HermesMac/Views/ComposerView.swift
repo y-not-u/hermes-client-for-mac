@@ -15,46 +15,18 @@ struct ComposerView: View {
         VStack(spacing: 8) {
             // Quick Command Chips
             if isEnabled && !isRunning {
-                HStack(spacing: 8) {
-                    QuickChip(title: "/status", description: "状态") {
-                        store.draft = "/status"
-                        store.submitDraft()
-                    }
-                    QuickChip(title: "/model", description: "模型") {
-                        store.draft = "/model"
-                        store.submitDraft()
-                    }
-                    QuickChip(title: "/profile", description: "角色") {
-                        store.draft = "/profile"
-                        store.submitDraft()
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 2)
-                // Keep the row's height stable while the user edits their draft.
-                .opacity(store.draft.isEmpty && store.draftAttachments.isEmpty ? 1 : 0)
-                .allowsHitTesting(store.draft.isEmpty && store.draftAttachments.isEmpty)
-                .accessibilityHidden(!store.draft.isEmpty || !store.draftAttachments.isEmpty)
+                QuickCommandChipsRow(store: store)
             }
 
             // Input Card
             VStack(spacing: 6) {
-                attachmentStrip
-                ZStack(alignment: .topLeading) {
-                    if store.draft.isEmpty {
-                        Text(isEnabled ? (isRunning ? "补充要求或修改方向… (Enter 引导)" : "向 \(store.profileTitle) 发送消息… (Enter 发送)") : "当前连接不可用或处于只读状态")
-                            .font(.system(size: ChatTypography.size(fontSize)))
-                            .foregroundStyle(Color(nsColor: .placeholderTextColor))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 8)
-                            .allowsHitTesting(false)
-                    }
-
-                    ComposerTextView(text: $store.draft, enabled: isEnabled, fontSize: ChatTypography.size(fontSize), onPasteAttachments: store.addAttachments, onPasteError: { store.error = $0 }) {
-                        store.submitDraft()
-                    }
-                    .frame(minHeight: max(38, ChatTypography.size(fontSize) + 18), maxHeight: 120)
-                }
+                AttachmentStripView(store: store, isRunning: isRunning)
+                ComposerEditorView(
+                    store: store,
+                    isEnabled: isEnabled,
+                    isRunning: isRunning,
+                    fontSize: ChatTypography.size(fontSize)
+                )
 
                 // Keyboard hints never wrap letter by letter when the desktop narrows chat.
                 ViewThatFits(in: .horizontal) {
@@ -81,53 +53,13 @@ struct ComposerView: View {
             .padding(10)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(
-                        !store.draft.isEmpty ? Color.accentColor.opacity(0.4) : Color(nsColor: .separatorColor).opacity(0.55),
-                        lineWidth: 1
-                    )
+                ComposerBorderOverlay(store: store)
             }
             .shadow(color: Color.black.opacity(0.04), radius: 6, y: 2)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 16)
         .padding(.top, 4)
-    }
-
-    @ViewBuilder private var attachmentStrip: some View {
-        if !store.draftAttachments.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(store.draftAttachments) { attachment in
-                        HStack(spacing: 6) {
-                            if attachment.isImage, let image = NSImage(data: attachment.data) {
-                                Image(nsImage: image).resizable().scaledToFit().frame(width: 36, height: 36)
-                            } else {
-                                Image(systemName: "doc").frame(width: 28, height: 36)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(attachment.name).lineLimit(1)
-                                Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.data.count), countStyle: .file))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.system(size: 11))
-                            .frame(maxWidth: 180, alignment: .leading)
-                            Button { store.removeAttachment(attachment.id) } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain)
-                                .help("移除附件 \(attachment.name)")
-                                .disabled(store.sendingAttachments)
-                        }
-                        .padding(6)
-                        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-                    }
-                }
-            }
-            .frame(height: 48)
-            if store.sendingAttachments || isRunning {
-                Text(store.sendingAttachments ? "正在上传附件…" : "附件将在当前回复结束后可发送")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
     }
 
     private var keyboardHints: some View {
@@ -159,7 +91,163 @@ struct ComposerView: View {
         }
     }
 
-    @ViewBuilder private var submitControl: some View {
+    private var submitControl: some View {
+        SubmitButton(store: store, isRunning: isRunning)
+    }
+
+}
+
+private struct QuickCommandChipsRow: View {
+    let store: AppStore
+
+    var body: some View {
+        let isEmptyState = store.draft.isEmpty && store.draftAttachments.isEmpty
+        HStack(spacing: 8) {
+            QuickChip(title: "/status", description: "状态") {
+                store.draft = "/status"
+                store.submitDraft()
+            }
+            QuickChip(title: "/model", description: "模型") {
+                store.draft = "/model"
+                store.submitDraft()
+            }
+            QuickChip(title: "/profile", description: "角色") {
+                store.draft = "/profile"
+                store.submitDraft()
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 2)
+        // Keep the row's height stable while the user edits their draft.
+        .opacity(isEmptyState ? 1 : 0)
+        .allowsHitTesting(isEmptyState)
+        .accessibilityHidden(!isEmptyState)
+    }
+}
+
+private struct AttachmentStripView: View {
+    let store: AppStore
+    let isRunning: Bool
+
+    var body: some View {
+        if !store.draftAttachments.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(store.draftAttachments) { attachment in
+                        AttachmentCardView(
+                            attachment: attachment,
+                            disabled: store.sendingAttachments
+                        ) {
+                            store.removeAttachment(attachment.id)
+                        }
+                        .equatable()
+                    }
+                }
+            }
+            .frame(height: 48)
+            if store.sendingAttachments || isRunning {
+                Text(store.sendingAttachments ? "正在上传附件…" : "附件将在当前回复结束后可发送")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct AttachmentCardView: View, Equatable {
+    let attachment: ComposerAttachment
+    let disabled: Bool
+    let onRemove: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.attachment.id == rhs.attachment.id
+            && lhs.attachment.name == rhs.attachment.name
+            && lhs.attachment.data.count == rhs.attachment.data.count
+            && lhs.disabled == rhs.disabled
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if attachment.isImage, let image = attachment.thumbnailImage {
+                Image(nsImage: image).resizable().scaledToFit().frame(width: 36, height: 36)
+            } else {
+                Image(systemName: "doc").frame(width: 28, height: 36)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(attachment.name).lineLimit(1)
+                Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.data.count), countStyle: .file))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+            .frame(maxWidth: 180, alignment: .leading)
+            Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain)
+                .help("移除附件 \(attachment.name)")
+                .disabled(disabled)
+        }
+        .padding(6)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct ComposerEditorView: View {
+    @Bindable var store: AppStore
+    let isEnabled: Bool
+    let isRunning: Bool
+    let fontSize: CGFloat
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ComposerPlaceholderView(store: store, isEnabled: isEnabled, isRunning: isRunning, fontSize: fontSize)
+
+            ComposerTextView(
+                text: $store.draft,
+                enabled: isEnabled,
+                fontSize: fontSize,
+                onPasteAttachments: store.addAttachments,
+                onPasteError: { store.error = $0 }
+            ) {
+                store.submitDraft()
+            }
+            .frame(minHeight: max(38, fontSize + 18), maxHeight: 120)
+        }
+    }
+}
+
+private struct ComposerPlaceholderView: View {
+    let store: AppStore
+    let isEnabled: Bool
+    let isRunning: Bool
+    let fontSize: CGFloat
+
+    var body: some View {
+        if store.draft.isEmpty {
+            Text(isEnabled ? (isRunning ? "补充要求或修改方向… (Enter 引导)" : "向 \(store.profileTitle) 发送消息… (Enter 发送)") : "当前连接不可用或处于只读状态")
+                .font(.system(size: fontSize))
+                .foregroundStyle(Color(nsColor: .placeholderTextColor))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct ComposerBorderOverlay: View {
+    let store: AppStore
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .strokeBorder(
+                !store.draft.isEmpty ? Color.accentColor.opacity(0.4) : Color(nsColor: .separatorColor).opacity(0.55),
+                lineWidth: 1
+            )
+    }
+}
+
+private struct SubmitButton: View {
+    let store: AppStore
+    let isRunning: Bool
+
+    var body: some View {
         if isRunning {
             Button {
                 store.stopCurrent()
@@ -198,7 +286,6 @@ struct ComposerView: View {
             .help(store.canSend ? "发送消息 (Enter)" : "无法发送")
         }
     }
-
 }
 
 private struct QuickChip: View {

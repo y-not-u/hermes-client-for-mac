@@ -5,6 +5,11 @@ import Foundation
 /// inside paired strong delimiters so those boundaries parse consistently.
 enum InlineMarkdown {
     static func parse(_ source: String) -> AttributedString {
+        guard !source.isEmpty else { return AttributedString() }
+        let inspection = inspect(source)
+        guard inspection.needsMarkdown else { return AttributedString(source) }
+        guard inspection.hasDoubleStar else { return normalizedLinks(nativeParse(source)) }
+
         let characters = Array(source)
         var boundaries: [Int] = []
         var opener: Int?
@@ -94,6 +99,50 @@ enum InlineMarkdown {
             result[run.range].link = MarkdownLinkTarget.linkURL(for: link)
         }
         return result
+    }
+
+    private static func inspect(_ source: String) -> (needsMarkdown: Bool, hasDoubleStar: Bool) {
+        var copy = source
+        return copy.withUTF8 { buffer in
+            var needsMarkdown = false
+            var index = 0
+            let count = buffer.count
+            while index < count {
+                let byte = buffer[index]
+                switch byte {
+                case 0x2A: // '*'
+                    needsMarkdown = true
+                    if index + 1 < count, buffer[index + 1] == 0x2A {
+                        return (true, true)
+                    }
+                case 0x5F, // '_'
+                     0x60, // '`'
+                     0x5B, // '['
+                     0x5D, // ']'
+                     0x3C, // '<'
+                     0x3E, // '>'
+                     0x5C, // '\'
+                     0x7E, // '~'
+                     0x26, // '&'
+                     0x3A, // ':'
+                     0x40, // '@'
+                     0x0A, // '\n'
+                     0x0D: // '\r'
+                    needsMarkdown = true
+                case 0x2E: // '.' (autolink prefix "www.")
+                    if index >= 3,
+                       buffer[index - 1] == 0x77,
+                       buffer[index - 2] == 0x77,
+                       buffer[index - 3] == 0x77 {
+                        needsMarkdown = true
+                    }
+                default:
+                    break
+                }
+                index += 1
+            }
+            return (needsMarkdown, false)
+        }
     }
 
     private static func nativeParse(_ source: String) -> AttributedString {

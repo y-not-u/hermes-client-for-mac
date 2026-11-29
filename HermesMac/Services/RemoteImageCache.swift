@@ -35,8 +35,23 @@ enum RemoteFileDecoder {
 struct RemoteImageFile: Sendable {
     let url: URL
     let thumbnail: Data
+    let thumbnailCGImage: CGImage?
     let pixelWidth: Int
     let pixelHeight: Int
+
+    init(
+        url: URL,
+        thumbnail: Data,
+        thumbnailCGImage: CGImage? = nil,
+        pixelWidth: Int,
+        pixelHeight: Int
+    ) {
+        self.url = url
+        self.thumbnail = thumbnail
+        self.thumbnailCGImage = thumbnailCGImage
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+    }
 }
 
 enum RemoteImageDecoder {
@@ -82,12 +97,55 @@ enum RemoteImageDecoder {
         return (try? thumbnail(source, maxPixelSize: 256))?.data
     }
 
-    private static func file(_ source: CGImageSource, url: URL) throws -> RemoteImageFile {
-        let preview = try thumbnail(source, maxPixelSize: thumbnailPixelSize)
-        return RemoteImageFile(url: url, thumbnail: preview.data, pixelWidth: preview.width, pixelHeight: preview.height)
+    static func loadFullImage(from url: URL, fallbackThumbnail: Data) -> CGImage? {
+        if let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let fullImage = decodeFullImage(from: source) {
+            return fullImage
+        }
+        return cgImage(from: fallbackThumbnail)
     }
 
-    private static func thumbnail(_ source: CGImageSource, maxPixelSize: Int) throws -> (data: Data, width: Int, height: Int) {
+    static func cgImage(from data: Data) -> CGImage? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    private static func decodeFullImage(from source: CGImageSource) -> CGImage? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, Double(width) * Double(height) <= 40_000_000 else {
+            return nil
+        }
+        let orientation = properties[kCGImagePropertyOrientation] as? UInt32
+        if let orientation, orientation != 1 {
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+                kCGImageSourceShouldCacheImmediately: true
+            ] as CFDictionary)
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }
+
+    private static func file(_ source: CGImageSource, url: URL) throws -> RemoteImageFile {
+        let preview = try thumbnail(source, maxPixelSize: thumbnailPixelSize)
+        return RemoteImageFile(
+            url: url,
+            thumbnail: preview.data,
+            thumbnailCGImage: preview.cgImage,
+            pixelWidth: preview.width,
+            pixelHeight: preview.height
+        )
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxPixelSize: Int) throws -> (data: Data, cgImage: CGImage, width: Int, height: Int) {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -105,7 +163,7 @@ enum RemoteImageDecoder {
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw ClientError(message: "无法生成图片预览") }
-        return (preview as Data, width, height)
+        return (preview as Data, image, width, height)
     }
 }
 

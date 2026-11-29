@@ -13,6 +13,9 @@ struct ServiceState: Codable, Equatable {
 @MainActor @Observable final class LocalState {
     private let defaults: UserDefaults
     private var services: [String: ServiceState] = [:]
+    @ObservationIgnored private var draftsByService: [String: [String: String]] = [:]
+    @ObservationIgnored private var loadedMetadataServices: Set<String> = []
+    @ObservationIgnored private var loadedDraftServices: Set<String> = []
     private static let storagePrefix = "serviceState.v2."
 
     init(defaults: UserDefaults = .standard) {
@@ -35,46 +38,81 @@ struct ServiceState: Codable, Equatable {
         get { defaults.string(forKey: "serviceAddress") ?? "http://127.0.0.1:9119" }
         set { defaults.set(newValue, forKey: "serviceAddress") }
     }
-    func state(_ service: String) -> ServiceState {
-        if let cached = services[service] { return cached }
+    private func loadMetadataIfNeeded(_ service: String) -> ServiceState {
+        if !loadedMetadataServices.contains(service) {
+            let prefix = Self.storageKey(service)
+            var metadata = defaults.data(forKey: prefix + "metadata")
+                .flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) } ?? ServiceState()
+            metadata.drafts = [:]
+            services[service] = metadata
+            loadedMetadataServices.insert(service)
+        }
+        return services[service] ?? ServiceState()
+    }
+
+    private func loadDraftsIfNeeded(_ service: String) -> [String: String] {
+        if loadedDraftServices.contains(service) {
+            return draftsByService[service] ?? [:]
+        }
         let prefix = Self.storageKey(service)
-        var value = defaults.data(forKey: prefix + "metadata")
-            .flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) } ?? ServiceState()
         let draftPrefix = prefix + "draft."
+        var drafts: [String: String] = [:]
         for (key, text) in defaults.dictionaryRepresentation() where key.hasPrefix(draftPrefix) {
             guard let text = text as? String,
                   let data = Data(base64Encoded: String(key.dropFirst(draftPrefix.count))),
                   let draftKey = String(data: data, encoding: .utf8) else { continue }
-            value.drafts[draftKey] = text
+            drafts[draftKey] = text
         }
-        services[service] = value
+        draftsByService[service] = drafts
+        loadedDraftServices.insert(service)
+        return drafts
+    }
+
+    func state(_ service: String) -> ServiceState {
+        var value = loadMetadataIfNeeded(service)
+        value.drafts = loadDraftsIfNeeded(service)
         return value
     }
 
-    /// Hot path for keystrokes: avoid copying/diffing every draft in the service.
+    func draft(for key: String, service: String) -> String {
+        loadDraftsIfNeeded(service)[key] ?? ""
+    }
+
+    /// Hot path for keystrokes: avoid touching observed metadata or copying/diffing other drafts.
     func setDraft(_ text: String, for key: String, service: String) {
-        guard state(service).drafts[key] != text else { return }
-        services[service]?.drafts[key] = text
+        var drafts = loadDraftsIfNeeded(service)
+        guard drafts[key] != text else { return }
+        drafts[key] = text
+        draftsByService[service] = drafts
         defaults.set(text, forKey: Self.storageKey(service) + "draft." + Data(key.utf8).base64EncodedString())
     }
 
     func update(_ service: String, _ change: (inout ServiceState) -> Void) {
-        let old = state(service)
+        let oldMetadata = loadMetadataIfNeeded(service)
+        let oldDrafts = loadDraftsIfNeeded(service)
+        var old = oldMetadata
+        old.drafts = oldDrafts
         var value = old
         change(&value)
         guard value != old else { return }
-        services[service] = value
         let prefix = Self.storageKey(service)
-        var metadata = value; metadata.drafts = [:]
-        var oldMetadata = old; oldMetadata.drafts = [:]
-        if metadata != oldMetadata, let data = try? JSONEncoder().encode(metadata) {
-            defaults.set(data, forKey: prefix + "metadata")
+        var metadata = value
+        metadata.drafts = [:]
+        if metadata != oldMetadata {
+            services[service] = metadata
+            if let data = try? JSONEncoder().encode(metadata) {
+                defaults.set(data, forKey: prefix + "metadata")
+            }
         }
-        // Typing writes only the changed draft string, without encoding other drafts.
-        for key in Set(old.drafts.keys).union(value.drafts.keys) where old.drafts[key] != value.drafts[key] {
-            let storageKey = prefix + "draft." + Data(key.utf8).base64EncodedString()
-            if let text = value.drafts[key] { defaults.set(text, forKey: storageKey) }
-            else { defaults.removeObject(forKey: storageKey) }
+        let newDrafts = value.drafts
+        if newDrafts != oldDrafts {
+            draftsByService[service] = newDrafts
+            // Typing writes only the changed draft string, without encoding other drafts.
+            for key in Set(oldDrafts.keys).union(newDrafts.keys) where oldDrafts[key] != newDrafts[key] {
+                let storageKey = prefix + "draft." + Data(key.utf8).base64EncodedString()
+                if let text = newDrafts[key] { defaults.set(text, forKey: storageKey) }
+                else { defaults.removeObject(forKey: storageKey) }
+            }
         }
     }
     static func draftKey(profile: String, session: String?) -> String { profile + "\u{001f}" + (session ?? "new") }

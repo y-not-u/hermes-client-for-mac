@@ -76,4 +76,31 @@ final class MarkdownLinkTargetTests: XCTestCase {
         XCTAssertTrue(result.runs.contains { $0.link == file })
         XCTAssertEqual(String(result.characters), "重点：截图")
     }
+
+    func testClearCacheRefreshesNewlyCreatedLocalFile() throws {
+        MarkdownLinkTarget.clearCache()
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("markdown-link-cache-\(UUID().uuidString).png")
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: file)
+            MarkdownLinkTarget.clearCache()
+        }
+
+        XCTAssertEqual(MarkdownLinkTarget.resolve(file), .unsupported)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: file)
+        MarkdownLinkTarget.clearCache()
+        XCTAssertEqual(MarkdownLinkTarget.resolve(file), .localFile(file))
+    }
+
+    func testBoundedCacheHandlesOverCapacityLookups() throws {
+        MarkdownLinkTarget.clearCache()
+        let existing = try temporaryFile(named: "bounded.png")
+        for index in 0..<300 {
+            let missing = FileManager.default.temporaryDirectory
+                .appendingPathComponent("markdown-link-miss-\(index)-\(UUID().uuidString).png")
+            XCTAssertEqual(MarkdownLinkTarget.resolve(missing), .unsupported)
+        }
+        XCTAssertEqual(MarkdownLinkTarget.resolve(existing), .localFile(existing))
+        XCTAssertEqual(MarkdownLinkTarget.resolve(existing), .localFile(existing))
+    }
 }

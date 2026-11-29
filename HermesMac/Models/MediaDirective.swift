@@ -14,18 +14,60 @@ final class MarkdownSegmentCache {
     private var source: String?
     private var rendersMedia = false
     private var value: [MarkdownSegment] = []
+    private var checkpointState = MediaDirective.ScanState()
+    private var checkpointUTF8Count = 0
 
     func segments(for text: String, renderMedia: Bool) -> [MarkdownSegment] {
-        if source != text || rendersMedia != renderMedia {
-            value = MediaDirective.segments(text, renderMedia: renderMedia)
-            source = text
-            rendersMedia = renderMedia
+        guard source != text || rendersMedia != renderMedia else { return value }
+        if let previousSource = source,
+           rendersMedia == renderMedia,
+           checkpointUTF8Count > 0,
+           text.hasPrefix(previousSource),
+           let tailStart = text.utf8.index(text.utf8.startIndex, offsetBy: checkpointUTF8Count, limitedBy: text.utf8.endIndex),
+           let prevEnd = previousSource.utf8.index(previousSource.utf8.startIndex, offsetBy: checkpointUTF8Count, limitedBy: previousSource.utf8.endIndex),
+           text[..<tailStart] == previousSource[..<prevEnd] {
+            let tail = String(text[tailStart...])
+            let outcome = MediaDirective.scan(tail, renderMedia: renderMedia, initialState: checkpointState)
+            value = outcome.segments
+            if outcome.checkpointOffsetInText > 0 {
+                checkpointState = outcome.checkpointState
+                checkpointUTF8Count += outcome.checkpointOffsetInText
+            }
+        } else {
+            let outcome = MediaDirective.scan(text, renderMedia: renderMedia, initialState: MediaDirective.ScanState())
+            value = outcome.segments
+            checkpointState = outcome.checkpointState
+            checkpointUTF8Count = outcome.checkpointOffsetInText
         }
+        source = text
+        rendersMedia = renderMedia
         return value
     }
 }
 
 enum MediaDirective {
+    struct ScanState {
+        var result: [MarkdownSegment] = []
+        var buffer: [String] = []
+        var fence: String?
+        var fenceLength = 0
+        var language = ""
+        var seen: Set<String> = []
+
+        mutating func flush() {
+            guard !buffer.isEmpty else { return }
+            let value = buffer.joined(separator: "\n")
+            result.append(fence == nil ? .text(value) : .code(value, language: language))
+            buffer.removeAll(keepingCapacity: true)
+        }
+    }
+
+    struct ScanOutcome {
+        let segments: [MarkdownSegment]
+        let checkpointState: ScanState
+        let checkpointOffsetInText: Int
+    }
+
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
     private static let tags = try! NSRegularExpression(
         pattern: #"(?<!\S)MEDIA:\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|((?:/|~/)[^\s`<>"']+))"#
@@ -38,39 +80,49 @@ enum MediaDirective {
 
     /// Only assistant media references are promoted. Code and quoted examples stay text.
     static func segments(_ text: String, renderMedia: Bool) -> [MarkdownSegment] {
-        var result: [MarkdownSegment] = []
-        var buffer: [String] = []
-        var fence: String?
-        var fenceLength = 0
-        var language = ""
-        var seen: Set<String> = []
-        func flush() {
-            guard !buffer.isEmpty else { return }
-            let value = buffer.joined(separator: "\n")
-            result.append(fence == nil ? .text(value) : .code(value, language: language))
-            buffer.removeAll()
-        }
-        for line in text.components(separatedBy: "\n") {
+        scan(text, renderMedia: renderMedia, initialState: ScanState()).segments
+    }
+
+    static func scan(_ text: String, renderMedia: Bool, initialState: ScanState) -> ScanOutcome {
+        var state = initialState
+        let lines = text.components(separatedBy: "\n")
+        var checkpointState = initialState
+        var checkpointOffsetInText = 0
+        let lastIndex = lines.count - 1
+
+        for index in 0..<lines.count {
+            if index == lastIndex && lines.count > 1 {
+                checkpointState = state
+                checkpointOffsetInText = lastNewlineEndUTF8Offset(in: text)
+            }
+            let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let marker = trimmed.first.map(String.init) ?? ""
-            let count = trimmed.prefix(while: { String($0) == marker }).count
-            if (marker == "`" || marker == "~"), count >= 3 {
-                if fence == nil {
-                    flush(); fence = marker; fenceLength = count
-                    language = String(trimmed.dropFirst(count)).trimmingCharacters(in: .whitespaces)
-                    continue
-                } else if fence == marker, count >= fenceLength,
-                          trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
-                    flush(); fence = nil; language = ""; continue
+            if let markerChar = trimmed.first, markerChar == "`" || markerChar == "~" {
+                let count = trimmed.prefix(while: { $0 == markerChar }).count
+                if count >= 3 {
+                    let marker = String(markerChar)
+                    if state.fence == nil {
+                        state.flush()
+                        state.fence = marker
+                        state.fenceLength = count
+                        state.language = String(trimmed.dropFirst(count)).trimmingCharacters(in: .whitespaces)
+                        continue
+                    } else if state.fence == marker, count >= state.fenceLength,
+                              trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces).isEmpty {
+                        state.flush()
+                        state.fence = nil
+                        state.language = ""
+                        continue
+                    }
                 }
             }
-            guard fence == nil, renderMedia, !trimmed.hasPrefix(">"), !line.hasPrefix("    "), !line.hasPrefix("\t") else {
-                buffer.append(line); continue
+            guard state.fence == nil, renderMedia, !trimmed.hasPrefix(">"), !line.hasPrefix("    "), !line.hasPrefix("\t") else {
+                state.buffer.append(line); continue
             }
             let source = line as NSString
             guard source.range(of: "MEDIA:", options: .literal).location != NSNotFound
                     || source.range(of: "![", options: .literal).location != NSNotFound else {
-                buffer.append(line); continue
+                state.buffer.append(line); continue
             }
             let fullRange = NSRange(location: 0, length: source.length)
             let codeRanges = inlineCode.matches(in: line, range: fullRange).map(\.range)
@@ -94,18 +146,32 @@ enum MediaDirective {
                       !(path as NSString).lastPathComponent.isEmpty,
                       !isMarkdownImage || (isImage && !path.hasPrefix("//")) else { continue }
                 let before = source.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                if !before.trimmingCharacters(in: .whitespaces).isEmpty { buffer.append(before) }
-                flush()
-                if seen.insert(path).inserted {
-                    result.append(isImage ? .image(path) : .file(path))
+                if !before.trimmingCharacters(in: .whitespaces).isEmpty { state.buffer.append(before) }
+                state.flush()
+                if state.seen.insert(path).inserted {
+                    state.result.append(isImage ? .image(path) : .file(path))
                 }
                 cursor = NSMaxRange(match.range)
             }
             let remainder = source.substring(from: cursor)
-            if cursor == 0 || !remainder.trimmingCharacters(in: .whitespaces).isEmpty { buffer.append(remainder) }
+            if cursor == 0 || !remainder.trimmingCharacters(in: .whitespaces).isEmpty { state.buffer.append(remainder) }
         }
-        flush()
-        return result
+        state.flush()
+        return ScanOutcome(segments: state.result, checkpointState: checkpointState, checkpointOffsetInText: checkpointOffsetInText)
+    }
+
+    private static func lastNewlineEndUTF8Offset(in text: String) -> Int {
+        var copy = text
+        return copy.withUTF8 { buffer in
+            var index = buffer.count
+            while index > 0 {
+                index -= 1
+                if buffer[index] == 0x0A {
+                    return index + 1
+                }
+            }
+            return 0
+        }
     }
 }
 

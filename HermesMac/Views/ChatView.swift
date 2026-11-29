@@ -396,25 +396,14 @@ struct ChatView: View {
 
                         Color.clear.frame(height: 21)
                             .id("bottom")
-                            .anchorPreference(key: ConversationBottomPreferenceKey.self, value: .bounds) { $0 }
+                            .conversationBottomAnchor()
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 20)
                     .frame(maxWidth: 860)
                     .frame(maxWidth: .infinity)
                 }
-                .overlayPreferenceValue(ConversationBottomPreferenceKey.self) { anchor in
-                    // Resolve geometry in this small overlay, not around the
-                    // transcript. Only a change in bottom visibility updates state.
-                    GeometryReader { geometry in
-                        let atBottom = anchor.map { geometry[$0].maxY <= geometry.size.height + 4 } ?? true
-                        Color.clear
-                            .onChange(of: atBottom, initial: true) { _, value in
-                                if isAtBottom != value { isAtBottom = value }
-                            }
-                    }
-                    .allowsHitTesting(false)
-                }
+                .conversationBottomObserver(isAtBottom: $isAtBottom)
                 .defaultScrollAnchor(.bottom)
                 .cleanScrollBars()
                 .overlay(alignment: .top) {
@@ -517,6 +506,44 @@ private struct ConversationBottomPreferenceKey: PreferenceKey {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func conversationBottomAnchor() -> some View {
+        if #available(macOS 15.0, *) {
+            self
+        } else {
+            self.anchorPreference(key: ConversationBottomPreferenceKey.self, value: .bounds) { $0 }
+        }
+    }
+
+    @ViewBuilder
+    func conversationBottomObserver(isAtBottom: Binding<Bool>) -> some View {
+        if #available(macOS 15.0, *) {
+            self.onScrollGeometryChange(for: Bool.self) { geometry in
+                guard geometry.containerSize.height > 0 else { return true }
+                return geometry.visibleRect.maxY >= geometry.contentSize.height - 4
+            } action: { _, newValue in
+                if isAtBottom.wrappedValue != newValue {
+                    isAtBottom.wrappedValue = newValue
+                }
+            }
+        } else {
+            self.overlayPreferenceValue(ConversationBottomPreferenceKey.self) { anchor in
+                // Resolve geometry in this small overlay, not around the
+                // transcript. Only a change in bottom visibility updates state.
+                GeometryReader { geometry in
+                    let atBottom = anchor.map { geometry[$0].maxY <= geometry.size.height + 4 } ?? true
+                    Color.clear
+                        .onChange(of: atBottom, initial: true) { _, value in
+                            if isAtBottom.wrappedValue != value { isAtBottom.wrappedValue = value }
+                        }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 // MARK: - Banner Callout
 
 private struct BannerCallout: View {
@@ -553,6 +580,10 @@ private struct TranscriptRow: Identifiable {
     let tools: [ToolCall]
 }
 
+private func toolsEqual(_ lhs: [ToolCall], _ rhs: [ToolCall]) -> Bool {
+    lhs == rhs
+}
+
 private struct MessageRowView: View, Equatable {
     let message: Message
     let profileName: String
@@ -576,61 +607,14 @@ private struct MessageRowView: View, Equatable {
             && lhs.profileEmoji == rhs.profileEmoji
             && lhs.isRunning == rhs.isRunning
             && lhs.conversation == rhs.conversation
-            && lhs.tools.count == rhs.tools.count
-            && zip(lhs.tools, rhs.tools).allSatisfy {
-                $0.id == $1.id && $0.name == $1.name
-                    && $0.details == $1.details && $0.complete == $1.complete
-            }
+            && toolsEqual(lhs.tools, rhs.tools)
     }
 
     var body: some View {
         if message.role == "tool" {
             ToolCallGroup(tools: [ToolCall(id: message.id, name: "工具返回", details: message.text, complete: true)])
         } else if message.role == "user" {
-            let content = message.attachmentContent
-            let text = content?.text ?? message.text
-            HStack {
-                Spacer(minLength: 60)
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    HStack(spacing: 6) {
-                        if !text.isEmpty {
-                            CopyButton(text: text, labelText: "复制")
-                                .opacity(isHovered ? 1 : 0)
-                                .allowsHitTesting(isHovered)
-                                .accessibilityHidden(!isHovered)
-                        }
-                        Text("你")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let status = message.deliveryStatus {
-                        Text(status)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !text.isEmpty { MarkdownView(text: text) }
-                        if let content {
-                            ForEach(Array(content.attachments.enumerated()), id: \.offset) { _, attachment in
-                                SentAttachmentView(attachment: attachment)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        Color.accentColor.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.8)
-                    }
-                }
-            }
-            .onHover { isHovered = $0 }
+            UserMessageRow(message: message)
         } else {
             // Assistant Message: Left Aligned with Avatar
             HStack(alignment: .top, spacing: 10) {
@@ -665,37 +649,16 @@ private struct MessageRowView: View, Equatable {
                         }
                     }
 
-                    if !tools.isEmpty {
-                        ToolCallGroup(tools: tools, isRunning: isRunning)
-                            .padding(.vertical, 4)
-                    }
-
-                    if !message.text.isEmpty {
-                        MarkdownView(text: message.text, media: MediaPresentation(
-                            conversation: conversation, messageID: message.id, store: store, preview: previewImage
-                        ))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(
-                            Color.secondary.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.8)
-                        }
-                    } else if isRunning && (tools.isEmpty || tools.allSatisfy(\.complete)) {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text("正在生成回复…")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Color.secondary.opacity(0.06), in: Capsule())
-                    }
+                    AssistantMessageContent(
+                        messageID: message.id,
+                        text: message.text,
+                        tools: tools,
+                        isRunning: isRunning,
+                        conversation: conversation,
+                        store: store,
+                        previewImage: previewImage
+                    )
+                    .equatable()
                 }
             }
             .onHover { isHovered = $0 }
@@ -703,8 +666,148 @@ private struct MessageRowView: View, Equatable {
     }
 }
 
-private struct SentAttachmentView: View {
+private struct UserMessageRow: View {
+    let message: Message
+    private let content: SentMessageContent?
+    @State private var isHovered = false
+
+    init(message: Message) {
+        self.message = message
+        self.content = message.attachmentContent
+    }
+
+    var body: some View {
+        let text = content?.text ?? message.text
+        HStack {
+            Spacer(minLength: 60)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 6) {
+                    if !text.isEmpty {
+                        CopyButton(text: text, labelText: "复制")
+                            .opacity(isHovered ? 1 : 0)
+                            .allowsHitTesting(isHovered)
+                            .accessibilityHidden(!isHovered)
+                    }
+                    Text("你")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+
+                if let status = message.deliveryStatus {
+                    Text(status)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+
+                UserMessageBubbleContent(
+                    text: text,
+                    attachments: content?.attachments ?? []
+                )
+                .equatable()
+            }
+        }
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct UserMessageBubbleContent: View, Equatable {
+    let text: String
+    let attachments: [SentAttachment]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !text.isEmpty { MarkdownView(text: text) }
+            ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+                SentAttachmentView(attachment: attachment)
+                    .equatable()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            Color.accentColor.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.2), lineWidth: 0.8)
+        }
+    }
+}
+
+private struct AssistantMessageContent: View, Equatable {
+    let messageID: String
+    let text: String
+    let tools: [ToolCall]
+    let isRunning: Bool
+    let conversation: ConversationKey
+    let store: AppStore
+    let previewImage: (RemoteImageFile, String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.messageID == rhs.messageID
+            && lhs.text == rhs.text
+            && lhs.isRunning == rhs.isRunning
+            && lhs.conversation == rhs.conversation
+            && toolsEqual(lhs.tools, rhs.tools)
+    }
+
+    private var showGeneratingIndicator: Bool {
+        text.isEmpty && isRunning && (tools.isEmpty || tools.allSatisfy(\.complete))
+    }
+
+    var body: some View {
+        if !tools.isEmpty || !text.isEmpty || showGeneratingIndicator {
+            VStack(alignment: .leading, spacing: 6) {
+                if !tools.isEmpty {
+                    ToolCallGroup(tools: tools, isRunning: isRunning)
+                        .padding(.vertical, 4)
+                }
+
+                if !text.isEmpty {
+                    MarkdownView(text: text, media: MediaPresentation(
+                        conversation: conversation, messageID: messageID, store: store, preview: previewImage
+                    ))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Color.secondary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.8)
+                    }
+                } else if showGeneratingIndicator {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("正在生成回复…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.secondary.opacity(0.06), in: Capsule())
+                }
+            }
+        }
+    }
+}
+
+private struct SentAttachmentView: View, Equatable {
     let attachment: SentAttachment
+    @State private var thumbnailImage: NSImage?
+
+    init(attachment: SentAttachment) {
+        self.attachment = attachment
+        _thumbnailImage = State(initialValue: attachment.thumbnail.flatMap(NSImage.init(data:)))
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.attachment == rhs.attachment
+    }
 
     private var kind: String {
         if attachment.isImage { return "图片" }
@@ -714,7 +817,7 @@ private struct SentAttachmentView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if let data = attachment.thumbnail, let image = NSImage(data: data) {
+            if let image = thumbnailImage {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()
@@ -751,6 +854,9 @@ private struct SentAttachmentView: View {
         }
         .help(attachment.name)
         .accessibilityElement(children: .combine)
+        .onChange(of: attachment.thumbnail) { _, newData in
+            thumbnailImage = newData.flatMap(NSImage.init(data:))
+        }
     }
 }
 
@@ -804,7 +910,7 @@ private struct ToolCallGroup: View {
                         // repeatedly invalidate layout when a log is expanded.
                         VStack(spacing: 0) {
                             ForEach(tools) { tool in
-                                ToolCallRow(title: tool.name, isComplete: tool.complete, details: tool.details)
+                                ToolCallRow(tool: tool)
                                     .id(tool.id)
                                 if tool.id != tools.last?.id {
                                     Divider().opacity(0.4).padding(.horizontal, 12)
@@ -840,17 +946,36 @@ private struct ToolCallGroup: View {
 }
 
 struct ToolCallRow: View {
+    private enum DetailsSource {
+        case text(String)
+        case tool(ToolCall)
+
+        var value: String {
+            switch self {
+            case .text(let details): return details
+            case .tool(let tool): return tool.details
+            }
+        }
+    }
+
     let title: String
     let isComplete: Bool
-    let details: String
+    private let detailsSource: DetailsSource
 
     @State private var isExpanded: Bool
     @State private var isHovered = false
 
+    init(tool: ToolCall, isExpanded: Bool = false) {
+        self.title = tool.name
+        self.isComplete = tool.complete
+        self.detailsSource = .tool(tool)
+        _isExpanded = State(initialValue: isExpanded)
+    }
+
     init(title: String, isComplete: Bool, details: String, isExpanded: Bool = false) {
         self.title = title
         self.isComplete = isComplete
-        self.details = details
+        self.detailsSource = .text(details)
         _isExpanded = State(initialValue: isExpanded)
     }
 
@@ -893,6 +1018,7 @@ struct ToolCallRow: View {
             .onHover { isHovered = $0 }
 
             if isExpanded {
+                let details = detailsSource.value
                 VStack(alignment: .leading, spacing: 6) {
                     Rectangle()
                         .fill(Color(nsColor: .separatorColor).opacity(0.3))

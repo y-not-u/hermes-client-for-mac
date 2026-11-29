@@ -1,10 +1,14 @@
 import SwiftUI
 import AppKit
 
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     let text: String
     var media: MediaPresentation? = nil
     @State private var parsed = MarkdownSegmentCache()
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.media == rhs.media
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -35,11 +39,15 @@ struct MarkdownView: View {
     }
 }
 
-struct MediaPresentation {
+struct MediaPresentation: Equatable {
     let conversation: ConversationKey
     let messageID: String
     let store: AppStore
     let preview: (RemoteImageFile, String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversation == rhs.conversation && lhs.messageID == rhs.messageID
+    }
 }
 
 // MARK: - Modern Developer Code Block
@@ -118,13 +126,137 @@ struct CodeContentView: NSViewRepresentable {
 
     static func contentHeight(for code: String, fontSize: CGFloat = 12.5) -> CGFloat {
         let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let lines = code.reduce(1) { $1.isNewline ? $0 + 1 : $0 }
+        let lines = lineCount(in: code)
         let lineHeight = ceil(font.ascender - font.descender + font.leading)
         return CGFloat(lines) * (lineHeight + lineSpacing) + inset * 2
     }
 
     static func viewportHeight(for code: String, fontSize: CGFloat = 12.5) -> CGFloat {
         min(maximumHeight, contentHeight(for: code, fontSize: fontSize))
+    }
+
+    private static func lineCount(in code: String) -> Int {
+        var copy = code
+        return copy.withUTF8 { buffer in
+            var lines = 1
+            var index = 0
+            let count = buffer.count
+            while index < count {
+                let byte = buffer[index]
+                if byte == 0x0A || byte == 0x0B || byte == 0x0C {
+                    lines += 1
+                    index += 1
+                } else if byte == 0x0D {
+                    lines += 1
+                    index += (index + 1 < count && buffer[index + 1] == 0x0A) ? 2 : 1
+                } else if byte == 0xC2, index + 1 < count, buffer[index + 1] == 0x85 {
+                    lines += 1
+                    index += 2
+                } else if byte == 0xE2, index + 2 < count, buffer[index + 1] == 0x80,
+                          buffer[index + 2] == 0xA8 || buffer[index + 2] == 0xA9 {
+                    lines += 1
+                    index += 3
+                } else {
+                    index += 1
+                }
+            }
+            return lines
+        }
+    }
+
+    private static func lastLineStartUTF8Offset(in string: String) -> Int {
+        var copy = string
+        return copy.withUTF8 { buffer in
+            var index = buffer.count
+            while index > 0 {
+                index -= 1
+                let byte = buffer[index]
+                if byte == 0x0A || byte == 0x0D {
+                    return index + 1
+                }
+            }
+            return 0
+        }
+    }
+
+    /// Measures only candidate widest lines with AppKit instead of laying out the full code block.
+    private static func maxContentWidth(in code: String, fromUTF8Offset startOffset: Int, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
+        struct LineCandidate {
+            let start: Int
+            let end: Int
+            let estimatedWidth: Int
+        }
+        var copy = code
+        return copy.withUTF8 { buffer in
+            let count = buffer.count
+            guard startOffset < count else { return 0 }
+
+            let directMeasureLimit = 64
+            let topCandidateLimit = 5
+            var totalLines = 0
+            var smallLines: [LineCandidate] = []
+            smallLines.reserveCapacity(16)
+            var topCandidates: [LineCandidate] = []
+            topCandidates.reserveCapacity(topCandidateLimit)
+
+            func recordLine(start: Int, end: Int, estimatedWidth: Int) {
+                guard end > start else { return }
+                let candidate = LineCandidate(start: start, end: end, estimatedWidth: estimatedWidth)
+                totalLines += 1
+                if totalLines <= directMeasureLimit {
+                    smallLines.append(candidate)
+                } else if !smallLines.isEmpty {
+                    smallLines.removeAll(keepingCapacity: false)
+                }
+                if topCandidates.count < topCandidateLimit {
+                    topCandidates.append(candidate)
+                } else if let minIdx = topCandidates.indices.min(by: { topCandidates[$0].estimatedWidth < topCandidates[$1].estimatedWidth }),
+                          estimatedWidth > topCandidates[minIdx].estimatedWidth {
+                    topCandidates[minIdx] = candidate
+                }
+            }
+
+            var lineStart = startOffset
+            var estimatedWidth = 0
+            var index = startOffset
+            while index < count {
+                let byte = buffer[index]
+                if byte == 0x0A {
+                    recordLine(start: lineStart, end: index, estimatedWidth: estimatedWidth)
+                    index += 1
+                    lineStart = index
+                    estimatedWidth = 0
+                } else if byte == 0x0D {
+                    recordLine(start: lineStart, end: index, estimatedWidth: estimatedWidth)
+                    index += (index + 1 < count && buffer[index + 1] == 0x0A) ? 2 : 1
+                    lineStart = index
+                    estimatedWidth = 0
+                } else if byte == 0x09 {
+                    estimatedWidth += 8
+                    index += 1
+                } else if byte < 0x80 {
+                    estimatedWidth += 1
+                    index += 1
+                } else {
+                    if (byte & 0xC0) != 0x80 {
+                        estimatedWidth += 2
+                    }
+                    index += 1
+                }
+            }
+            recordLine(start: lineStart, end: count, estimatedWidth: estimatedWidth)
+
+            let linesToMeasure = smallLines.isEmpty ? topCandidates : smallLines
+            var maxWidth: CGFloat = 0
+            for candidate in linesToMeasure {
+                let line = String(decoding: buffer[candidate.start..<candidate.end], as: UTF8.self)
+                let width = (line as NSString).size(withAttributes: attributes).width
+                if width > maxWidth {
+                    maxWidth = width
+                }
+            }
+            return ceil(maxWidth)
+        }
     }
 
     // NSScrollView resizes NSTextView to its clip width while tiling. Keep the
@@ -137,8 +269,10 @@ struct CodeContentView: NSViewRepresentable {
     }
 
     final class Coordinator {
-        var renderedCode: String?
-        var renderedFontSize: CGFloat?
+        var renderedCode: String = ""
+        var renderedFontSize: CGFloat = 0
+        var cachedMaxContentWidth: CGFloat = 0
+        var cachedAttributes: [NSAttributedString.Key: Any]?
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -171,26 +305,64 @@ struct CodeContentView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard context.coordinator.renderedCode != code || context.coordinator.renderedFontSize != fontSize,
+        let coordinator = context.coordinator
+        guard coordinator.renderedCode != code || coordinator.renderedFontSize != fontSize,
               let text = scroll.documentView as? UnwrappedTextView else { return }
-        context.coordinator.renderedCode = code
-        context.coordinator.renderedFontSize = fontSize
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = Self.lineSpacing
-        paragraph.lineBreakMode = .byClipping
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular), .paragraphStyle: paragraph,
-            .foregroundColor: NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
-        ]
-        let content = NSAttributedString(string: code, attributes: attributes)
-        // Measure when content or typography changes, never during SwiftUI size proposals.
-        let width = ceil(content.size().width) + Self.inset * 2
+
+        let attributes: [NSAttributedString.Key: Any]
+        if coordinator.renderedFontSize == fontSize, let cached = coordinator.cachedAttributes {
+            attributes = cached
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = Self.lineSpacing
+            paragraph.lineBreakMode = .byClipping
+            let built: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
+                .paragraphStyle: paragraph,
+                .foregroundColor: NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
+            ]
+            coordinator.cachedAttributes = built
+            attributes = built
+        }
+
         let height = documentHeight
-        text.textContainer?.containerSize = NSSize(width: max(1, width - Self.inset * 2), height: CGFloat.greatestFiniteMagnitude)
-        text.contentWidth = max(1, width)
-        text.textStorage?.setAttributedString(content)
+        let canAppend = coordinator.renderedFontSize == fontSize
+            && !coordinator.renderedCode.isEmpty
+            && code.hasPrefix(coordinator.renderedCode)
+
+        let width: CGFloat
+        if canAppend,
+           let splitIndex = code.utf8.index(code.utf8.startIndex,
+                                            offsetBy: coordinator.renderedCode.utf8.count,
+                                            limitedBy: code.utf8.endIndex),
+           code[..<splitIndex] == coordinator.renderedCode,
+           let storage = text.textStorage {
+            let suffix = String(code[splitIndex...])
+            let affectedStartOffset = Self.lastLineStartUTF8Offset(in: coordinator.renderedCode)
+            let affectedWidth = Self.maxContentWidth(in: code, fromUTF8Offset: affectedStartOffset, attributes: attributes)
+            coordinator.cachedMaxContentWidth = max(coordinator.cachedMaxContentWidth, affectedWidth)
+            width = coordinator.cachedMaxContentWidth + Self.inset * 2
+
+            text.textContainer?.containerSize = NSSize(width: max(1, width - Self.inset * 2), height: CGFloat.greatestFiniteMagnitude)
+            text.contentWidth = max(1, width)
+            storage.beginEditing()
+            storage.append(NSAttributedString(string: suffix, attributes: attributes))
+            storage.endEditing()
+        } else {
+            // Measure when content or typography changes, never during SwiftUI size proposals.
+            let maxWidth = Self.maxContentWidth(in: code, fromUTF8Offset: 0, attributes: attributes)
+            coordinator.cachedMaxContentWidth = maxWidth
+            width = maxWidth + Self.inset * 2
+
+            text.textContainer?.containerSize = NSSize(width: max(1, width - Self.inset * 2), height: CGFloat.greatestFiniteMagnitude)
+            text.contentWidth = max(1, width)
+            text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
+        }
+
         text.frame = NSRect(x: 0, y: 0, width: max(1, width), height: height)
         scroll.hasVerticalScroller = height > Self.maximumHeight
+        coordinator.renderedCode = code
+        coordinator.renderedFontSize = fontSize
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -201,15 +373,29 @@ struct CodeContentView: NSViewRepresentable {
 
 // MARK: - Markdown Text Block
 
+private final class MarkdownTableBlockCache {
+    private var source: String?
+    private var value: [MarkdownTextBlockContent] = []
+
+    func blocks(in text: String) -> [MarkdownTextBlockContent] {
+        if source != text {
+            value = MarkdownTable.blocks(in: text)
+            source = text
+        }
+        return value
+    }
+}
+
 private struct MarkdownTextBlock: View, Equatable {
     @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
     let text: String
+    @State private var blocksCache = MarkdownTableBlockCache()
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(MarkdownTable.blocks(in: text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(blocksCache.blocks(in: text).enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .table(let table):
                     MarkdownTableView(table: table, fontSize: ChatTypography.scaled(13.5, for: fontSize))

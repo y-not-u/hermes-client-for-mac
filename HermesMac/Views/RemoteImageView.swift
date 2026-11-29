@@ -86,8 +86,21 @@ struct RemoteImageView: View {
             do {
                 let result = try await store.image(for: request)
                 try Task.checkCancellation()
-                guard let image = NSImage(data: result.thumbnail) else { throw ClientError(message: "无法显示图片预览") }
-                file = result; thumbnail = image; failure = nil
+                let cgImage: CGImage
+                if let decoded = result.thumbnailCGImage {
+                    cgImage = decoded
+                } else {
+                    let thumbnailData = result.thumbnail
+                    let fallback = await Task.detached(priority: .userInitiated) {
+                        RemoteImageDecoder.cgImage(from: thumbnailData)
+                    }.value
+                    try Task.checkCancellation()
+                    guard let fallback else { throw ClientError(message: "无法显示图片预览") }
+                    cgImage = fallback
+                }
+                file = result
+                thumbnail = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                failure = nil
             } catch is CancellationError {
                 // A profile/session switch cancels this view, not the shared cache download.
             } catch {
@@ -152,7 +165,19 @@ struct ImagePreviewView: View {
             .padding(12)
         }
         .frame(minWidth: 640, idealWidth: 860, minHeight: 480, idealHeight: 660)
-        .task { image = NSImage(contentsOf: file.url) ?? NSImage(data: file.thumbnail) }
+        .task(id: file.url) {
+            image = nil
+            let url = file.url
+            let fallbackThumbnail = file.thumbnail
+            let fallbackCGImage = file.thumbnailCGImage
+            let decoded = await Task.detached(priority: .userInitiated) {
+                RemoteImageDecoder.loadFullImage(from: url, fallbackThumbnail: fallbackThumbnail) ?? fallbackCGImage
+            }.value
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
+            }
+        }
     }
 }
 

@@ -115,64 +115,61 @@ struct SessionListView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(currentSessions) { session in
-                                SessionCardItem(
-                                    session: session,
-                                    replyStatus: SessionReplyStatus.status(for: session.id, in: store),
-                                    fontSize: fontSize,
-                                    isSelected: store.selectedSession == session.id,
-                                    isPinned: store.isSessionPinned(session.id, profile: store.selectedProfile),
-                                    onTogglePin: { store.toggleSessionPin(session, profile: store.selectedProfile) },
-                                    onSelect: {
-                                        Task { await store.openSession(session.id) }
-                                    },
-                                    onRename: {
-                                        renaming = session
-                                        title = session.title
-                                        renameProfile = store.selectedProfile
-                                        renameService = store.service
-                                    },
-                                    canRemove: store.canRemoveSession(session.id, profile: store.selectedProfile),
-                                    onArchive: {
-                                        let profile = store.selectedProfile
-                                        let service = store.service
-                                        Task { await store.removeSession(session, archive: true, profile: profile, service: service) }
-                                    },
-                                    onDelete: {
-                                        deleting = session
-                                        deleteProfile = store.selectedProfile
-                                        deleteService = store.service
-                                    }
-                                )
-                                .id(session.id)
-                            }
-
-                            if store.listHasMore[store.selectedProfile] == true {
-                                HStack {
-                                    Spacer()
-                                    Button {
-                                        Task { await store.loadSessions(profile: store.selectedProfile, more: true) }
-                                    } label: {
-                                        Text("加载更多")
-                                            .font(.system(size: ChatTypography.scaled(11, for: fontSize)))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(store.listLoading)
-                                    Spacer()
+                let pinnedIDs = store.pinnedSessionIDs(profile: store.selectedProfile)
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(currentSessions) { session in
+                            SessionRowContainer(
+                                session: session,
+                                store: store,
+                                fontSize: fontSize,
+                                isSelected: store.selectedSession == session.id,
+                                isPinned: pinnedIDs.contains(session.id),
+                                onTogglePin: { store.toggleSessionPin(session, profile: store.selectedProfile) },
+                                onSelect: {
+                                    Task { await store.openSession(session.id) }
+                                },
+                                onRename: {
+                                    renaming = session
+                                    title = session.title
+                                    renameProfile = store.selectedProfile
+                                    renameService = store.service
+                                },
+                                onArchive: {
+                                    let profile = store.selectedProfile
+                                    let service = store.service
+                                    Task { await store.removeSession(session, archive: true, profile: profile, service: service) }
+                                },
+                                onDelete: {
+                                    deleting = session
+                                    deleteProfile = store.selectedProfile
+                                    deleteService = store.service
                                 }
-                                .padding(.vertical, 8)
-                            }
+                            )
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
+
+                        if store.listHasMore[store.selectedProfile] == true {
+                            HStack {
+                                Spacer()
+                                Button {
+                                    Task { await store.loadSessions(profile: store.selectedProfile, more: true) }
+                                } label: {
+                                    Text("加载更多")
+                                        .font(.system(size: ChatTypography.scaled(11, for: fontSize)))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(store.listLoading)
+                                Spacer()
+                            }
+                            .padding(.vertical, 8)
+                        }
                     }
-                    .cleanScrollBars()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
                 }
+                .cleanScrollBars()
             }
 
             if store.listLoading && !currentSessions.isEmpty {
@@ -216,7 +213,41 @@ struct SessionListView: View {
 
 // MARK: - Modern Session Card Item
 
-private struct SessionCardItem: View {
+private struct SessionRowContainer: View {
+    let session: SessionSummary
+    let store: AppStore
+    let fontSize: Double
+    let isSelected: Bool
+    let isPinned: Bool
+    let onTogglePin: () -> Void
+    let onSelect: () -> Void
+    let onRename: () -> Void
+    let onArchive: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        SessionCardItem(
+            session: session,
+            replyStatus: SessionReplyStatus.status(for: session.id, in: store),
+            fontSize: fontSize,
+            isSelected: isSelected,
+            isPinned: isPinned,
+            onTogglePin: onTogglePin,
+            onSelect: onSelect,
+            onRename: onRename,
+            canRemove: store.canRemoveSession(session.id, profile: store.selectedProfile),
+            onArchive: onArchive,
+            onDelete: onDelete
+        )
+        .equatable()
+    }
+}
+
+private struct SessionCardItem: View, Equatable {
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    private static let timeColonRegex = try! NSRegularExpression(pattern: #"\d+:\d+"#)
+    private static let dateSlashOrDashRegex = try! NSRegularExpression(pattern: #"\d{1,4}[-/]\d{1,2}"#)
+
     let session: SessionSummary
     let replyStatus: SessionReplyStatus
     let fontSize: Double
@@ -229,14 +260,49 @@ private struct SessionCardItem: View {
     let onArchive: () -> Void
     let onDelete: () -> Void
 
+    private let parsedTitle: String
+    private let parsedDate: String?
+    private let displayPreview: String
+
     @State private var isHovered = false
 
-    private var parsed: (title: String, date: String?) {
-        parseTitleAndDate(session.title)
+    init(
+        session: SessionSummary,
+        replyStatus: SessionReplyStatus,
+        fontSize: Double,
+        isSelected: Bool,
+        isPinned: Bool,
+        onTogglePin: @escaping () -> Void,
+        onSelect: @escaping () -> Void,
+        onRename: @escaping () -> Void,
+        canRemove: Bool,
+        onArchive: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.session = session
+        self.replyStatus = replyStatus
+        self.fontSize = fontSize
+        self.isSelected = isSelected
+        self.isPinned = isPinned
+        self.onTogglePin = onTogglePin
+        self.onSelect = onSelect
+        self.onRename = onRename
+        self.canRemove = canRemove
+        self.onArchive = onArchive
+        self.onDelete = onDelete
+        let parsed = Self.parseTitleAndDate(session.title)
+        self.parsedTitle = parsed.title
+        self.parsedDate = parsed.date
+        self.displayPreview = Self.cleanPreviewText(session.preview)
     }
 
-    private var displayPreview: String {
-        cleanPreviewText(session.preview)
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session == rhs.session &&
+        lhs.replyStatus == rhs.replyStatus &&
+        lhs.fontSize == rhs.fontSize &&
+        lhs.isSelected == rhs.isSelected &&
+        lhs.isPinned == rhs.isPinned &&
+        lhs.canRemove == rhs.canRemove
     }
 
     var body: some View {
@@ -261,7 +327,7 @@ private struct SessionCardItem: View {
                                 .accessibilityLabel("已置顶")
                                 .help("已置顶")
                         }
-                        Text(parsed.title)
+                        Text(parsedTitle)
                             .font(.system(size: ChatTypography.scaled(12.5, for: fontSize), weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
                             .lineLimit(1)
@@ -279,7 +345,7 @@ private struct SessionCardItem: View {
                             SessionReplyDot()
                                 .accessibilityLabel("正在生成回答")
                                 .help("此会话正在生成回答")
-                        } else if let date = parsed.date {
+                        } else if let date = parsedDate {
                             Text(date)
                                 .font(.system(size: ChatTypography.scaled(10, for: fontSize), weight: .regular))
                                 .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.8))
@@ -343,13 +409,17 @@ private struct SessionCardItem: View {
         }
     }
 
-    private func parseTitleAndDate(_ title: String) -> (title: String, date: String?) {
+    private static func hasMatch(_ regex: NSRegularExpression, in string: String) -> Bool {
+        let range = NSRange(string.startIndex..<string.endIndex, in: string)
+        return regex.firstMatch(in: string, range: range) != nil
+    }
+
+    private static func parseTitleAndDate(_ title: String) -> (title: String, date: String?) {
         let parts = title.components(separatedBy: " · ")
         if parts.count >= 2, let last = parts.last {
-            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
             let hasMonth = months.contains { last.contains($0) }
-            let hasTimeColon = last.contains(":") && last.range(of: #"\d+:\d+"#, options: .regularExpression) != nil
-            let hasDateSlashOrDash = last.range(of: #"\d{1,4}[-/]\d{1,2}"#, options: .regularExpression) != nil
+            let hasTimeColon = last.contains(":") && hasMatch(timeColonRegex, in: last)
+            let hasDateSlashOrDash = hasMatch(dateSlashOrDashRegex, in: last)
             let hasRelative = last.contains("今天") || last.contains("昨天") || last.contains("前天")
 
             if hasMonth || hasTimeColon || hasDateSlashOrDash || hasRelative {
@@ -360,7 +430,7 @@ private struct SessionCardItem: View {
         return (title, nil)
     }
 
-    private func cleanPreviewText(_ preview: String) -> String {
+    private static func cleanPreviewText(_ preview: String) -> String {
         let text = preview.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("[IMPORTANT:") {
             if let closingIndex = text.firstIndex(of: "]") {

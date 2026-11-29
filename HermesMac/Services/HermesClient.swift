@@ -157,6 +157,51 @@ import OSLog
         try Task.checkCancellation()
         return data
     }
+    nonisolated private static func decodeWebSocketFrames(_ message: URLSessionWebSocketTask.Message) async -> [JSON] {
+        guard !Task.isCancelled else { return [] }
+        let text: String
+        switch message {
+        case .string(let value): text = value
+        case .data(let data): text = String(decoding: data, as: UTF8.self)
+        @unknown default: return []
+        }
+        let decoder = JSONDecoder()
+        var frames: [JSON] = []
+        for line in text.split(separator: "\n") {
+            guard !Task.isCancelled else { return [] }
+            if let frame = try? decoder.decode(JSON.self, from: Data(line.utf8)) {
+                frames.append(frame)
+            }
+        }
+        return frames
+    }
+    nonisolated private static func encodeAttachFrame(
+        id: String,
+        method: String,
+        profile: String,
+        runtimeID: String,
+        filename: String,
+        mimeType: String,
+        isImage: Bool,
+        data: Data
+    ) async throws -> String {
+        let params = HermesRPCRequest.attachParams(
+            profile: profile,
+            runtimeID: runtimeID,
+            filename: filename,
+            mimeType: mimeType,
+            isImage: isImage,
+            data: data
+        )
+        return try await encodeRPCFrame(id: id, method: method, params: params)
+    }
+    nonisolated private static func encodeRPCFrame(id: String, method: String, params: [String: JSON]) async throws -> String {
+        try Task.checkCancellation()
+        let frame = JSON.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .object(params)])
+        let data = try JSONEncoder().encode(frame)
+        try Task.checkCancellation()
+        return String(decoding: data, as: UTF8.self)
+    }
     private func refresh() async throws {
         if let refreshTask { return try await refreshTask.value }
         let token = credentials.refreshToken; let provider = credentials.provider
@@ -236,11 +281,12 @@ import OSLog
             do {
                 while !Task.isCancelled {
                     let message = try await ws.receive()
+                    guard !Task.isCancelled else { return }
+                    let frames = await Self.decodeWebSocketFrames(message)
                     guard let self, !Task.isCancelled, self.socket === ws else { return }
-                    let data: Data
-                    switch message { case .string(let s): data = Data(s.utf8); case .data(let d): data = d; @unknown default: continue }
-                    for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-                        if let frame = try? JSONDecoder().decode(JSON.self, from: Data(line.utf8)) { self.receive(frame) }
+                    for frame in frames {
+                        guard !Task.isCancelled, self.socket === ws else { return }
+                        self.receive(frame)
                     }
                 }
             } catch {
@@ -258,14 +304,42 @@ import OSLog
         calls.values.forEach { $0.resume(throwing: ClientError(message: "连接中断；发送结果可能未知，请查询历史后再决定是否重发")) }
     }
     func execute(_ request: HermesRPCRequest) async throws -> JSON {
-        try await self.request(request.method, request.params)
+        if case .attach(let profile, let runtimeID, let attachment) = request {
+            guard let expectedSocket = socket else { throw ClientError(message: "服务未连接") }
+            let id = "mac-" + UUID().uuidString
+            let method = request.method
+            let filename = attachment.name
+            let mimeType = attachment.mimeType
+            let isImage = attachment.isImage
+            let data = attachment.data
+            let payload = try await Self.encodeAttachFrame(
+                id: id,
+                method: method,
+                profile: profile,
+                runtimeID: runtimeID,
+                filename: filename,
+                mimeType: mimeType,
+                isImage: isImage,
+                data: data
+            )
+            return try await sendEncodedFrame(id: id, payload: payload, expectedSocket: expectedSocket)
+        }
+        return try await self.request(request.method, request.params)
     }
 
     func request(_ method: String, _ params: [String: JSON] = [:]) async throws -> JSON {
-        guard let socket else { throw ClientError(message: "服务未连接") }
+        guard let expectedSocket = socket else { throw ClientError(message: "服务未连接") }
         let id = "mac-" + UUID().uuidString
-        let frame = JSON.object(["jsonrpc": .string("2.0"), "id": .string(id), "method": .string(method), "params": .object(params)])
-        let data = try JSONEncoder().encode(frame)
+        let payload = try await Self.encodeRPCFrame(id: id, method: method, params: params)
+        return try await sendEncodedFrame(id: id, payload: payload, expectedSocket: expectedSocket)
+    }
+
+    private func sendEncodedFrame(id: String, payload: String, expectedSocket: URLSessionWebSocketTask) async throws -> JSON {
+        try Task.checkCancellation()
+        guard let currentSocket = socket else { throw ClientError(message: "服务未连接") }
+        guard currentSocket === expectedSocket else {
+            throw ClientError(message: "连接中断；发送结果可能未知，请查询历史后再决定是否重发")
+        }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
@@ -276,7 +350,7 @@ import OSLog
                     self?.finish(id, .failure(ClientError(message: "请求超时，结果未知；不会自动重发")))
                 }
                 Task { [weak self] in
-                    do { try await socket.send(.string(String(decoding: data, as: UTF8.self))) }
+                    do { try await currentSocket.send(.string(payload)) }
                     catch { self?.finish(id, .failure(error)) }
                 }
             }

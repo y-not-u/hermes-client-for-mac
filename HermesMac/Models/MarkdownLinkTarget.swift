@@ -46,9 +46,50 @@ enum MarkdownLinkTarget: Equatable {
         }
     }
 
+    private struct ExistenceCacheEntry {
+        let exists: Bool
+        let expiresAt: TimeInterval
+    }
+
+    private static let cacheLock = NSLock()
+    private static var existenceCache: [String: ExistenceCacheEntry] = [:]
+    private static let maxCacheEntries = 256
+    private static let cacheTTL: TimeInterval = 2.0
+
+    static func clearCache() {
+        cacheLock.lock()
+        existenceCache.removeAll(keepingCapacity: false)
+        cacheLock.unlock()
+    }
+
+    private static func fileExists(atPath path: String) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        cacheLock.lock()
+        if let entry = existenceCache[path], now < entry.expiresAt {
+            cacheLock.unlock()
+            return entry.exists
+        }
+        cacheLock.unlock()
+
+        let exists = FileManager.default.fileExists(atPath: path)
+        let expiresAt = now + cacheTTL
+
+        cacheLock.lock()
+        if existenceCache.count >= maxCacheEntries, existenceCache[path] == nil {
+            existenceCache = existenceCache.filter { $0.value.expiresAt > now }
+            if existenceCache.count >= maxCacheEntries,
+               let oldestKey = existenceCache.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                existenceCache.removeValue(forKey: oldestKey)
+            }
+        }
+        existenceCache[path] = ExistenceCacheEntry(exists: exists, expiresAt: expiresAt)
+        cacheLock.unlock()
+        return exists
+    }
+
     private static func localFile(for path: String) -> MarkdownLinkTarget {
         let fileURL = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        guard fileExists(atPath: fileURL.path) else {
             return .unsupported
         }
         return .localFile(fileURL)

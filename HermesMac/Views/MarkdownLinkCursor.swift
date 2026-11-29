@@ -6,7 +6,6 @@ import AppKit
 @MainActor struct MarkdownLinkCursor: ViewModifier {
     let enabled: Bool
     @State private var probe: MarkdownLinkCursorProbe
-    @State private var hoveringLink = false
 
     init(enabled: Bool, probe: MarkdownLinkCursorProbe? = nil) {
         self.enabled = enabled
@@ -23,13 +22,13 @@ import AppKit
                         let isLink = probe.isLink(at: NSEvent.mouseLocation)
                         if isLink {
                             NSCursor.pointingHand.set()
-                        } else if hoveringLink {
+                        } else if probe.hoveringLink {
                             NSCursor.iBeam.set()
                         }
-                        hoveringLink = isLink
+                        probe.hoveringLink = isLink
                     case .ended:
-                        if hoveringLink { NSCursor.arrow.set() }
-                        hoveringLink = false
+                        if probe.hoveringLink { NSCursor.arrow.set() }
+                        probe.hoveringLink = false
                     }
                 }
         } else {
@@ -40,8 +39,11 @@ import AppKit
 
 @MainActor final class MarkdownLinkCursorProbe {
     weak var view: NSView?
+    var hoveringLink = false
     private weak var cachedField: NSTextField?
-    private var cachedText: NSAttributedString?
+    private var cachedPlainText: String?
+    private var cachedAttributedTextLength = 0
+    private var cachedLinkRanges: [NSRange] = []
     private var cachedBounds = NSRect.zero
     private var cachedLinkRects: [NSRect] = []
 
@@ -50,6 +52,16 @@ import AppKit
         let windowPoint = window.convertPoint(fromScreen: screenPoint)
         let localPoint = view.convert(windowPoint, from: nil)
         guard view.bounds.contains(localPoint) else { return false }
+
+        if let cachedField,
+           !cachedField.isHiddenOrHasHiddenAncestor,
+           cachedField.window === window {
+            let point = cachedField.convert(windowPoint, from: nil)
+            if cachedField.bounds.contains(point) {
+                return linkRects(in: cachedField).contains { $0.contains(point) }
+            }
+        }
+
         // SwiftUI may add hosting containers. Stop at the nearest ancestor with
         // a selectable text field at this point, without depending on private types.
         var ancestor = view.superview
@@ -64,26 +76,88 @@ import AppKit
     }
 
     private func linkRects(in field: NSTextField) -> [NSRect] {
+        let plainText = field.stringValue
+        let bounds = field.bounds
         let text = field.attributedStringValue
-        if cachedField === field, cachedBounds == field.bounds,
-           let cachedText, text.isEqual(to: cachedText) { return cachedLinkRects }
+        let textLength = text.length
+
+        if cachedField === field,
+           cachedBounds == bounds,
+           cachedPlainText == plainText,
+           cachedAttributedTextLength == textLength,
+           linkRangesMatch(in: text, expected: cachedLinkRanges) {
+            return cachedLinkRects
+        }
+
         guard let window = field.window else { return [] }
+        var linkRanges: [NSRange] = []
         var rects: [NSRect] = []
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: textLength)) { link, range, _ in
             guard link != nil else { return }
-            // Per-character geometry handles wrapped links without turning the
-            // empty area between lines into a clickable-looking region.
-            for index in range.location..<NSMaxRange(range) {
-                let screenRect = field.accessibilityFrame(for: NSRange(location: index, length: 1))
-                guard !screenRect.isEmpty else { continue }
-                rects.append(field.convert(window.convertFromScreen(screenRect), from: nil))
-            }
+            linkRanges.append(range)
+            appendLinkRects(for: range, in: field, window: window, to: &rects)
         }
         cachedField = field
-        cachedBounds = field.bounds
-        cachedText = text.copy() as? NSAttributedString
+        cachedPlainText = plainText
+        cachedAttributedTextLength = textLength
+        cachedLinkRanges = linkRanges
+        cachedBounds = bounds
         cachedLinkRects = rects
         return rects
+    }
+
+    private func linkRangesMatch(in text: NSAttributedString, expected: [NSRange]) -> Bool {
+        var index = 0
+        var matches = true
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, stop in
+            guard link != nil else { return }
+            if index >= expected.count || expected[index] != range {
+                matches = false
+                stop.pointee = true
+                return
+            }
+            index += 1
+        }
+        return matches && index == expected.count
+    }
+
+    private func appendLinkRects(for range: NSRange, in field: NSTextField, window: NSWindow, to rects: inout [NSRect]) {
+        guard range.length > 0 else { return }
+        let wholeScreenRect = field.accessibilityFrame(for: range)
+        guard !wholeScreenRect.isEmpty else { return }
+        if range.length == 1 {
+            rects.append(field.convert(window.convertFromScreen(wholeScreenRect), from: nil))
+            return
+        }
+
+        let firstCharScreenRect = field.accessibilityFrame(for: NSRange(location: range.location, length: 1))
+        if !firstCharScreenRect.isEmpty, wholeScreenRect.height <= firstCharScreenRect.height * 1.4 {
+            rects.append(field.convert(window.convertFromScreen(wholeScreenRect), from: nil))
+            return
+        }
+
+        // Wrapped links fall back to per-character geometry, merging contiguous
+        // glyphs on the same line so empty space between lines is excluded.
+        var currentLineRect: NSRect?
+        for index in range.location..<NSMaxRange(range) {
+            let screenRect = index == range.location
+                ? firstCharScreenRect
+                : field.accessibilityFrame(for: NSRange(location: index, length: 1))
+            guard !screenRect.isEmpty else { continue }
+            let localRect = field.convert(window.convertFromScreen(screenRect), from: nil)
+            if let existing = currentLineRect,
+               abs(localRect.midY - existing.midY) <= min(existing.height, localRect.height) * 0.5 {
+                currentLineRect = existing.union(localRect)
+            } else {
+                if let existing = currentLineRect {
+                    rects.append(existing)
+                }
+                currentLineRect = localRect
+            }
+        }
+        if let existing = currentLineRect {
+            rects.append(existing)
+        }
     }
 
     private func textField(in view: NSView, at windowPoint: NSPoint) -> NSTextField? {

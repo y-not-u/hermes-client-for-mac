@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import AppKit
 
+struct ProfileStatusBadges: Equatable {
+    var hasApproval = false
+    var isBusy = false
+    var hasUnread = false
+}
+
 @MainActor @Observable final class AppStore {
     let botScreen = BotScreenStore()
     /// Restored at init so the first frame already matches the saved pane state.
@@ -319,6 +325,28 @@ import AppKit
     }
     func profileApproval(_ profile: String) -> Bool { conversations.values.contains { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty) } }
     func profileUnread(_ profile: String) -> Bool { conversations.values.contains { $0.key.profile == profile && $0.unread } }
+
+    func profileStatusBadges() -> [String: ProfileStatusBadges] {
+        var result: [String: ProfileStatusBadges] = [:]
+        for profile in creatingSessions.values {
+            result[profile, default: ProfileStatusBadges()].isBusy = true
+        }
+        for key in sendingSessions {
+            result[key.profile, default: ProfileStatusBadges()].isBusy = true
+        }
+        for conversation in conversations.values {
+            let hasApproval = !conversation.approvals.isEmpty || !conversation.clarifyRequests.isEmpty
+            let isBusy = conversation.generating || conversation.uncertain
+            let hasUnread = conversation.unread
+            guard hasApproval || isBusy || hasUnread else { continue }
+            var badges = result[conversation.key.profile, default: ProfileStatusBadges()]
+            if hasApproval { badges.hasApproval = true }
+            if isBusy { badges.isBusy = true }
+            if hasUnread { badges.hasUnread = true }
+            result[conversation.key.profile] = badges
+        }
+        return result
+    }
     private func persistDraft() {
         guard !selectedProfile.isEmpty else { return }
         let key = LocalState.draftKey(profile: selectedProfile, session: selectedSession)
@@ -484,6 +512,10 @@ import AppKit
             await self.loadSessions(profile: profile, query: query)
         }
     }
+    func pinnedSessionIDs(profile: String) -> Set<String> {
+        Set((local.state(service).pinnedSessions?[profile] ?? []).map(\.id))
+    }
+
     func isSessionPinned(_ id: String, profile: String) -> Bool {
         (local.state(service).pinnedSessions?[profile] ?? []).contains { $0.id == id }
     }
@@ -504,10 +536,18 @@ import AppKit
     func displayedSessions(profile: String) -> [SessionSummary] {
         let rows = sessions[profile] ?? []
         let pins = local.state(service).pinnedSessions?[profile] ?? []
-        let pinnedIDs = Set(pins.map(\.id))
-        let visiblePins = pins.compactMap { pin -> SessionSummary? in
-            if let fresh = rows.first(where: { $0.id == pin.id }) { return fresh }
-            return search.isEmpty ? pin : nil
+        guard !pins.isEmpty else { return rows }
+        let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var pinnedIDs = Set<String>(minimumCapacity: pins.count)
+        var visiblePins: [SessionSummary] = []
+        visiblePins.reserveCapacity(pins.count)
+        for pin in pins {
+            pinnedIDs.insert(pin.id)
+            if let fresh = rowsByID[pin.id] {
+                visiblePins.append(fresh)
+            } else if search.isEmpty {
+                visiblePins.append(pin)
+            }
         }
         return visiblePins + rows.filter { !pinnedIDs.contains($0.id) }
     }
