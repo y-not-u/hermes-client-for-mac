@@ -85,6 +85,99 @@ import AppKit
         }
     }
 
+    func testSessionListSplitPersistsAndRestoresAcrossWindowRecreations() async throws {
+        _ = NSApplication.shared
+        let suiteName = "HermesSessionListSplit-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        func makeWindow() -> (NSWindow, SessionSplitProbes) {
+            let probes = SessionSplitProbes()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: SessionSplitTestRoot(defaults: defaults, probes: probes))
+            window.orderBack(nil)
+            return (window, probes)
+        }
+
+        // First launch: starts at default width, then user drags divider to 332pt and closes immediately.
+        do {
+            let (window, probes) = makeWindow()
+            defer { window.close() }
+            try await waitForLayout(window) {
+                guard let split = self.findSplitView(in: window.contentView),
+                      split.arrangedSubviews.count >= 2 else { return false }
+                return abs(split.arrangedSubviews[0].frame.width - SessionListSplit.defaultWidth) < 1
+            }
+            // Wait a tick for restore guard to clear before simulating user drag.
+            try await Task.sleep(for: .milliseconds(50))
+            let split = try XCTUnwrap(findSplitView(in: window.contentView))
+            split.setPosition(332, ofDividerAt: 0)
+            split.layoutSubtreeIfNeeded()
+            try await waitForLayout(window) {
+                abs(split.arrangedSubviews[0].frame.width - 332) < 1
+            }
+            _ = probes
+            // Close immediately (before the 0.2s debounce fires) to verify flush-on-close.
+            window.close()
+        }
+
+        let persisted = try XCTUnwrap(LocalPrefs.sessionListWidth(in: defaults))
+        XCTAssertEqual(persisted, 332, accuracy: 1, "Dragged session list width must be saved immediately on close")
+
+        // Second launch: recreated window must restore the saved 332pt width and not overwrite it.
+        do {
+            let (window, _) = makeWindow()
+            defer { window.close() }
+            try await waitForLayout(window) {
+                guard let split = self.findSplitView(in: window.contentView),
+                      split.arrangedSubviews.count >= 2 else { return false }
+                return abs(split.arrangedSubviews[0].frame.width - 332) < 1
+            }
+            // Wait past the debounce window to make sure initial layout did not clobber the saved width.
+            try await Task.sleep(for: .milliseconds(300))
+            let split = try XCTUnwrap(findSplitView(in: window.contentView))
+            XCTAssertEqual(split.arrangedSubviews[0].frame.width, 332, accuracy: 1)
+            XCTAssertEqual(try XCTUnwrap(LocalPrefs.sessionListWidth(in: defaults)), 332, accuracy: 1)
+        }
+    }
+
+    func testChatComputerSplitRestoresSavedFractionAndPreservesZero() async throws {
+        _ = NSApplication.shared
+        let suiteName = "HermesChatSplit-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        LocalPrefs.setChatSplitFraction(0, in: defaults)
+        XCTAssertEqual(try XCTUnwrap(LocalPrefs.chatSplitFraction(in: defaults)), 0, accuracy: 0.0001)
+
+        LocalPrefs.setChatSplitFraction(0.35, in: defaults)
+        let state = SplitLayoutState()
+        let probes = SplitLayoutProbes()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SplitLayoutRoot(state: state, probes: probes, defaults: defaults))
+        window.orderBack(nil)
+        defer { window.close() }
+
+        let expectedChat = 799 * 0.35
+        try await waitForLayout(window) {
+            abs((probes.chat?.bounds.width ?? 0) - expectedChat) < 1
+        }
+        XCTAssertEqual(try XCTUnwrap(probes.chat?.bounds.width), expectedChat, accuracy: 1)
+    }
+
+    private func findSplitView(in root: NSView?) -> NSSplitView? {
+        guard let root else { return nil }
+        if let split = root as? NSSplitView { return split }
+        for child in root.subviews {
+            if let found = findSplitView(in: child) { return found }
+        }
+        return nil
+    }
+
     private func waitForLayout(_ window: NSWindow, matching predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
@@ -130,14 +223,50 @@ import AppKit
 @MainActor private struct SplitLayoutRoot: View {
     @ObservedObject var state: SplitLayoutState
     let probes: SplitLayoutProbes
+    let defaults: UserDefaults
+
+    init(state: SplitLayoutState, probes: SplitLayoutProbes, defaults: UserDefaults = UserDefaults(suiteName: "HermesSplitLayoutTest-\(UUID().uuidString)") ?? .standard) {
+        self.state = state
+        self.probes = probes
+        self.defaults = defaults
+    }
 
     var body: some View {
-        ChatComputerSplit(isOpen: state.isOpen, expanded: state.expanded) {
+        ChatComputerSplit(isOpen: state.isOpen, expanded: state.expanded, defaults: defaults) {
             let _ = { probes.contentBuildCount += 1 }()
             SplitLayoutProbe(computer: false, probes: probes)
         } computer: {
             let _ = { probes.contentBuildCount += 1 }()
             SplitLayoutProbe(computer: true, probes: probes)
+        }
+    }
+}
+
+@MainActor private final class SessionSplitProbes {}
+
+@MainActor private struct SessionSplitTestRoot: View {
+    let defaults: UserDefaults
+    let probes: SessionSplitProbes
+    @State private var initialWidth: CGFloat
+
+    init(defaults: UserDefaults, probes: SessionSplitProbes) {
+        self.defaults = defaults
+        self.probes = probes
+        _initialWidth = State(initialValue: SessionListSplit.clampedWidth(
+            LocalPrefs.sessionListWidth(in: defaults) ?? SessionListSplit.defaultWidth
+        ))
+    }
+
+    var body: some View {
+        HSplitView {
+            Color.clear
+                .frame(minWidth: SessionListSplit.minWidth,
+                       idealWidth: initialWidth,
+                       maxWidth: SessionListSplit.maxWidth)
+                .background(SessionListSplitController(defaults: defaults))
+
+            Color.clear
+                .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

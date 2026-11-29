@@ -4,6 +4,9 @@ import AppKit
 struct ContentView: View {
     var store: AppStore
     @State private var computerExpanded = false
+    @State private var initialSessionListWidth = SessionListSplit.clampedWidth(
+        LocalPrefs.sessionListWidth ?? SessionListSplit.defaultWidth
+    )
 
     var body: some View {
         HStack(spacing: 0) {
@@ -16,8 +19,10 @@ struct ContentView: View {
 
             HSplitView {
                 SessionListView(store: store)
-                    .frame(minWidth: 220, idealWidth: LocalPrefs.sessionListWidth ?? 260, maxWidth: 380)
-                    .background(SessionListWidthRecorder())
+                    .frame(minWidth: SessionListSplit.minWidth,
+                           idealWidth: initialSessionListWidth,
+                           maxWidth: SessionListSplit.maxWidth)
+                    .background(SessionListSplitController())
 
                 ChatComputerSplit(isOpen: store.botScreen.isOpen, expanded: computerExpanded) {
                     ChatView(store: store, onOpenComputer: {
@@ -51,10 +56,26 @@ struct ContentView: View {
 struct ChatComputerSplit<Chat: View, Computer: View>: View {
     let isOpen: Bool
     let expanded: Bool
+    let defaults: UserDefaults
     @ViewBuilder var chat: () -> Chat
     @ViewBuilder var computer: () -> Computer
-    @State private var fraction: CGFloat = LocalPrefs.chatSplitFraction ?? 0.5
+    @State private var fraction: CGFloat
     @State private var dragOrigin: CGFloat?
+
+    private static var coordinateSpaceName: String { "ChatComputerSplitSpace" }
+
+    init(isOpen: Bool,
+         expanded: Bool,
+         defaults: UserDefaults = .standard,
+         @ViewBuilder chat: @escaping () -> Chat,
+         @ViewBuilder computer: @escaping () -> Computer) {
+        self.isOpen = isOpen
+        self.expanded = expanded
+        self.defaults = defaults
+        self.chat = chat
+        self.computer = computer
+        _fraction = State(initialValue: LocalPrefs.chatSplitFraction(in: defaults) ?? 0.5)
+    }
 
     var body: some View {
         ChatComputerLayout(isOpen: isOpen, expanded: expanded, fraction: fraction) {
@@ -69,6 +90,7 @@ struct ChatComputerSplit<Chat: View, Computer: View>: View {
                     .clipped()
             }
         }
+        .coordinateSpace(name: Self.coordinateSpaceName)
         .overlay {
             // Only the divider's hit region reads geometry. Window resizing now
             // places existing panels without rebuilding the chat/viewer trees.
@@ -80,17 +102,21 @@ struct ChatComputerSplit<Chat: View, Computer: View>: View {
                         .frame(width: 9, height: geometry.size.height)
                         .contentShape(Rectangle())
                         .position(x: widths.chat + 0.5, y: geometry.size.height / 2)
-                        .gesture(DragGesture(minimumDistance: 0)
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateSpaceName))
                             .onChanged { value in
                                 let available = max(0, geometry.size.width - 1)
                                 guard available > 0 else { return }
-                                if dragOrigin == nil { dragOrigin = fraction }
-                                fraction = min(1, max(0, (dragOrigin ?? fraction) + value.translation.width / available))
+                                let minimum = min(250, available / 2)
+                                let minFraction = minimum / available
+                                let maxFraction = 1 - minFraction
+                                if dragOrigin == nil { dragOrigin = widths.chat / available }
+                                let next = (dragOrigin ?? fraction) + value.translation.width / available
+                                fraction = min(maxFraction, max(minFraction, next))
                             }
                             .onEnded { _ in
                                 dragOrigin = nil
                                 // Persist the divider position once the drag settles.
-                                LocalPrefs.chatSplitFraction = fraction
+                                LocalPrefs.setChatSplitFraction(fraction, in: defaults)
                             })
                         .accessibilityLabel("调整聊天与电脑宽度")
                         .accessibilityAdjustableAction { direction in
@@ -99,10 +125,7 @@ struct ChatComputerSplit<Chat: View, Computer: View>: View {
                             case .decrement: fraction = max(0, fraction - 0.05)
                             @unknown default: break
                             }
-                        }
-                        .onChange(of: fraction) { _, value in
-                            // Keyboard/accessibility adjustments bypass the drag gesture.
-                            LocalPrefs.chatSplitFraction = value
+                            LocalPrefs.setChatSplitFraction(fraction, in: defaults)
                         }
                 }
             }
@@ -344,54 +367,190 @@ struct WindowAccessor: NSViewRepresentable {
     }
 }
 
-/// Records the session-list pane width while the HSplitView divider is
-/// dragged. The width only stabilizes when the drag ends, so writes debounce
-/// through a trailing delay.
-struct SessionListWidthRecorder: NSViewRepresentable {
+enum SessionListSplit {
+    static let minWidth: CGFloat = 220
+    static let defaultWidth: CGFloat = 260
+    static let maxWidth: CGFloat = 380
+
+    static func clampedWidth(_ width: CGFloat) -> CGFloat {
+        min(maxWidth, max(minWidth, width))
+    }
+}
+
+/// Restores and persists the HSplitView's session-list divider position directly
+/// through AppKit's NSSplitView. SwiftUI's HSplitView does not reliably reapply
+/// idealWidth across launches, and naive layout observers can overwrite the saved
+/// width with the split view's initial default layout.
+struct SessionListSplitController: NSViewRepresentable {
+    let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
     func makeNSView(context: Context) -> NSView {
-        let view = RecordingView()
-        return view
+        ControllerView(defaults: defaults)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
-    private final class RecordingView: NSView {
+    private final class ControllerView: NSView {
+        private let defaults: UserDefaults
+        private weak var observedSplitView: NSSplitView?
+        private var hasRestored = false
+        private var isRestoring = false
         private var pendingWidth: CGFloat?
+        private var lastSavedWidth: CGFloat?
         private var saveWorkItem: DispatchWorkItem?
+
+        init(defaults: UserDefaults) {
+            self.defaults = defaults
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil {
+                flushPendingSave()
+                detachObservers()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil else { return }
+            guard let window else { return }
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowWillClose(_:)),
+                name: NSWindow.willCloseNotification,
+                object: window
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(applicationWillTerminate(_:)),
+                name: NSApplication.willTerminateNotification,
+                object: nil
+            )
+            attachAndRestoreIfPossible()
             DispatchQueue.main.async { [weak self] in
-                guard let self, let width = self.ownWidth else { return }
-                // First layout adopts the saved width; afterwards record changes.
-                if LocalPrefs.sessionListWidth == nil, width >= 220 {
-                    LocalPrefs.sessionListWidth = width
-                }
+                self?.attachAndRestoreIfPossible()
             }
         }
 
         override func layout() {
             super.layout()
-            guard let width = ownWidth, width >= 220 else { return }
-            // Skip the initial layout that only echoes the restored ideal width.
-            guard LocalPrefs.sessionListWidth != nil else {
-                LocalPrefs.sessionListWidth = width
-                return
+            if !hasRestored {
+                attachAndRestoreIfPossible()
+            } else if !isRestoring {
+                recordCurrentWidthIfChanged()
             }
-            pendingWidth = width
-            saveWorkItem?.cancel()
-            let item = DispatchWorkItem { [pendingWidth] in
-                if let width = pendingWidth { LocalPrefs.sessionListWidth = width }
-            }
-            saveWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
         }
 
-        private var ownWidth: CGFloat? {
-            // The recorder sits inside the pane; its width equals the pane width.
-            guard let superview = superview, window != nil else { return nil }
-            return superview.bounds.width
+        private func enclosingSplitView() -> NSSplitView? {
+            var current = superview
+            while let view = current {
+                if let splitView = view as? NSSplitView { return splitView }
+                current = view.superview
+            }
+            return nil
+        }
+
+        private func attach(to splitView: NSSplitView) {
+            guard observedSplitView !== splitView else { return }
+            if let previous = observedSplitView {
+                NotificationCenter.default.removeObserver(
+                    self,
+                    name: NSSplitView.didResizeSubviewsNotification,
+                    object: previous
+                )
+            }
+            observedSplitView = splitView
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(splitViewDidResizeSubviews(_:)),
+                name: NSSplitView.didResizeSubviewsNotification,
+                object: splitView
+            )
+        }
+
+        private func detachObservers() {
+            NotificationCenter.default.removeObserver(self)
+            observedSplitView = nil
+        }
+
+        private func attachAndRestoreIfPossible() {
+            guard !hasRestored, window != nil,
+                  let splitView = observedSplitView ?? enclosingSplitView(),
+                  splitView.arrangedSubviews.count >= 2,
+                  splitView.bounds.width > 0 else { return }
+
+            attach(to: splitView)
+            hasRestored = true
+
+            let saved = LocalPrefs.sessionListWidth(in: defaults)
+            let target = SessionListSplit.clampedWidth(saved ?? SessionListSplit.defaultWidth)
+            lastSavedWidth = saved.map(SessionListSplit.clampedWidth)
+
+            let current = splitView.arrangedSubviews[0].frame.width
+            if abs(current - target) >= 0.5 {
+                isRestoring = true
+                splitView.setPosition(target, ofDividerAt: 0)
+                DispatchQueue.main.async { [weak self, weak splitView] in
+                    guard let self else { return }
+                    if let splitView,
+                       splitView.arrangedSubviews.count >= 2,
+                       abs(splitView.arrangedSubviews[0].frame.width - target) >= 0.5 {
+                        splitView.setPosition(target, ofDividerAt: 0)
+                    }
+                    self.isRestoring = false
+                }
+            }
+        }
+
+        @objc private func splitViewDidResizeSubviews(_ notification: Notification) {
+            recordCurrentWidthIfChanged()
+        }
+
+        private func recordCurrentWidthIfChanged() {
+            guard hasRestored, !isRestoring,
+                  let splitView = observedSplitView,
+                  splitView.arrangedSubviews.count >= 2,
+                  splitView.bounds.width > 0 else { return }
+
+            let width = SessionListSplit.clampedWidth(splitView.arrangedSubviews[0].frame.width)
+            let baseline = pendingWidth ?? lastSavedWidth ?? SessionListSplit.defaultWidth
+            if abs(width - baseline) < 0.5 { return }
+            scheduleSave(width)
+        }
+
+        private func scheduleSave(_ width: CGFloat) {
+            pendingWidth = width
+            saveWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                self?.flushPendingSave()
+            }
+            saveWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: item)
+        }
+
+        private func flushPendingSave() {
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            guard let width = pendingWidth else { return }
+            pendingWidth = nil
+            lastSavedWidth = width
+            LocalPrefs.setSessionListWidth(width, in: defaults)
+        }
+
+        @objc private func windowWillClose(_ notification: Notification) {
+            flushPendingSave()
+        }
+
+        @objc private func applicationWillTerminate(_ notification: Notification) {
+            flushPendingSave()
         }
     }
 }

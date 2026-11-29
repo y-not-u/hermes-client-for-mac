@@ -24,24 +24,40 @@ import Foundation
     }
 
     static var sessionListWidth: CGFloat? {
-        get {
-            let value = UserDefaults.standard.double(forKey: sessionListWidthKey)
-            return value > 0 ? value : nil
-        }
-        set {
-            if let newValue, newValue > 0 { UserDefaults.standard.set(Double(newValue), forKey: sessionListWidthKey) }
-            else { UserDefaults.standard.removeObject(forKey: sessionListWidthKey) }
+        get { sessionListWidth(in: .standard) }
+        set { setSessionListWidth(newValue, in: .standard) }
+    }
+
+    static func sessionListWidth(in defaults: UserDefaults) -> CGFloat? {
+        guard let value = defaults.object(forKey: sessionListWidthKey) as? Double,
+              value.isFinite, value > 0 else { return nil }
+        return CGFloat(value)
+    }
+
+    static func setSessionListWidth(_ newValue: CGFloat?, in defaults: UserDefaults) {
+        if let newValue, newValue.isFinite, newValue > 0 {
+            defaults.set(Double(newValue), forKey: sessionListWidthKey)
+        } else {
+            defaults.removeObject(forKey: sessionListWidthKey)
         }
     }
 
     static var chatSplitFraction: CGFloat? {
-        get {
-            let value = UserDefaults.standard.double(forKey: chatSplitFractionKey)
-            return value > 0 ? value : nil
-        }
-        set {
-            if let newValue, newValue > 0 { UserDefaults.standard.set(Double(newValue), forKey: chatSplitFractionKey) }
-            else { UserDefaults.standard.removeObject(forKey: chatSplitFractionKey) }
+        get { chatSplitFraction(in: .standard) }
+        set { setChatSplitFraction(newValue, in: .standard) }
+    }
+
+    static func chatSplitFraction(in defaults: UserDefaults) -> CGFloat? {
+        guard let value = defaults.object(forKey: chatSplitFractionKey) as? Double,
+              value.isFinite, (0...1).contains(value) else { return nil }
+        return CGFloat(value)
+    }
+
+    static func setChatSplitFraction(_ newValue: CGFloat?, in defaults: UserDefaults) {
+        if let newValue, newValue.isFinite {
+            defaults.set(min(1, max(0, Double(newValue))), forKey: chatSplitFractionKey)
+        } else {
+            defaults.removeObject(forKey: chatSplitFractionKey)
         }
     }
 
