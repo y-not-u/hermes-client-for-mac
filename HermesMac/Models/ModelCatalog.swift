@@ -41,7 +41,7 @@ struct ModelCatalog {
     var provider: String
     init(_ json: JSON) throws {
         guard case .array = json["providers"] else {
-            throw ClientError(message: "服务未返回模型列表，请检查 Hermes 版本")
+            throw ClientError(message: L10n.tr("服务未返回模型列表，请检查 Hermes 版本", "Server did not return a model list. Check your Hermes version."))
         }
         model = json["model"].string; provider = json["provider"].string
         var seen: Set<String> = []

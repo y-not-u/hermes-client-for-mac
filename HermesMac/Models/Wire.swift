@@ -59,7 +59,7 @@ struct SessionSummary: Identifiable, Equatable, Codable {
     let id: String
     var title: String
     let preview: String
-    init(_ json: JSON) { id = json["id"].string; title = json["title"].string.isEmpty ? "未命名会话" : json["title"].string; preview = json["preview"].string }
+    init(_ json: JSON) { id = json["id"].string; title = json["title"].string.isEmpty ? L10n.tr("未命名会话", "Untitled Session") : json["title"].string; preview = json["preview"].string }
     init(id: String, title: String) { self.id = id; self.title = title; preview = "" }
 }
 struct Message: Identifiable, Equatable {

@@ -42,11 +42,11 @@ struct RemoteFileView: View {
                 if isBusy {
                     ProgressView().controlSize(.small)
                 }
-                Button(downloading ? "下载中…" : (saving ? "保存中…" : "下载")) { download() }
+                Button(downloading ? L10n.tr("下载中…", "Downloading…") : (saving ? L10n.tr("保存中…", "Saving…") : L10n.tr("下载", "Download"))) { download() }
                     .controlSize(.small)
                     .disabled(isBusy)
-                    .help("从服务读取到本机")
-                    .accessibilityLabel("下载文件：\(request.filename)")
+                    .help(L10n.tr("从服务读取到本机", "Download from server to this Mac"))
+                    .accessibilityLabel(L10n.tr("下载文件：\(request.filename)", "Download file: \(request.filename)"))
             }
             .padding(12)
 
@@ -60,7 +60,7 @@ struct RemoteFileView: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                     Spacer(minLength: 8)
-                    Button("重试") { download() }
+                    Button(L10n.tr("重试", "Retry")) { download() }
                         .controlSize(.small)
                         .disabled(isBusy)
                 }
@@ -72,13 +72,14 @@ struct RemoteFileView: View {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                    Text("已保存 \(ByteCountFormatter.string(fromByteCount: Int64(savedBytes), countStyle: .file))：\(savedURL.lastPathComponent)")
+                    let formattedBytes = ByteCountFormatter.string(fromByteCount: Int64(savedBytes), countStyle: .file)
+                    Text(L10n.tr("已保存 \(formattedBytes)：\(savedURL.lastPathComponent)", "Saved \(formattedBytes): \(savedURL.lastPathComponent)"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([savedURL]) }
+                    Button(L10n.tr("在 Finder 中显示", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([savedURL]) }
                         .controlSize(.small)
                 }
                 .padding(.horizontal, 12)
@@ -90,9 +91,9 @@ struct RemoteFileView: View {
         .clipShape(RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.18)))
         .contextMenu {
-            Button("下载…") { download() }
+            Button(L10n.tr("下载…", "Download…")) { download() }
                 .disabled(isBusy)
-            Button("复制远程路径") {
+            Button(L10n.tr("复制远程路径", "Copy Remote Path")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(request.path, forType: .string)
             }
@@ -144,7 +145,7 @@ struct RemoteFileView: View {
         panel.nameFieldStringValue = RemoteFileDecoder.suggestedName(for: request.path)
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.message = "保存 \(request.filename)"
+        panel.message = L10n.tr("保存 \(request.filename)", "Save \(request.filename)")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         saving = true
         failure = nil
@@ -159,7 +160,7 @@ struct RemoteFileView: View {
                 savedBytes = byteCount
             } catch {
                 saving = false
-                failure = "无法写入文件：\(error.localizedDescription)"
+                failure = L10n.tr("无法写入文件：\(error.localizedDescription)", "Could not write file: \(error.localizedDescription)")
             }
         }
     }

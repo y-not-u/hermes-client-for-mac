@@ -88,7 +88,7 @@ import AppKit
         pasteboard.clearContents()
         XCTAssertTrue(pasteboard.writeObjects([zip as NSURL, directory as NSURL]))
         XCTAssertFalse(editor.performDragOperation(drag))
-        XCTAssertTrue(error?.contains("文件夹") == true)
+        XCTAssertTrue(error?.contains(L10n.tr("文件夹", "folder")) == true)
         XCTAssertEqual(received.count, 1)
         XCTAssertEqual(editor.string, "文字草稿")
     }

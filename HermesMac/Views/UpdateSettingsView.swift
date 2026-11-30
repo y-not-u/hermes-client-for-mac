@@ -6,7 +6,7 @@ struct UpdateSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("应用更新", systemImage: "arrow.triangle.2.circlepath")
+                Label(L10n.tr("应用更新", "App Updates"), systemImage: "arrow.triangle.2.circlepath")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Text(updater.configuration.displayVersion)
@@ -14,12 +14,12 @@ struct UpdateSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                Toggle("自动检查更新", isOn: Binding(
+                Toggle(L10n.tr("自动检查更新", "Automatically Check for Updates"), isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
                     set: { updater.setAutomaticallyChecksForUpdates($0) }))
                     .disabled(!updater.isAvailable)
                 Spacer()
-                Button("检查更新…") { updater.checkForUpdates() }
+                Button(L10n.tr("检查更新…", "Check for Updates…")) { updater.checkForUpdates() }
                     .disabled(!updater.canCheckForUpdates)
             }
         }

@@ -17,13 +17,15 @@ struct ClarifyCard: View {
                     .font(.system(size: 16))
                     .foregroundStyle(.blue)
 
-                Text(request.questions.count > 1 ? "需要你澄清 \(request.questions.count) 个问题" : "需要你澄清")
+                Text(request.questions.count > 1
+                    ? L10n.tr("需要你澄清 \(request.questions.count) 个问题", "\(request.questions.count) Questions Need Clarification")
+                    : L10n.tr("需要你澄清", "Clarification Needed"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.blue)
 
                 Spacer()
 
-                Text("已回答 \(request.questions.count - request.unanswered.count)/\(request.questions.count)")
+                Text(L10n.tr("已回答 \(request.questions.count - request.unanswered.count)/\(request.questions.count)", "Answered \(request.questions.count - request.unanswered.count)/\(request.questions.count)"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -40,7 +42,7 @@ struct ClarifyCard: View {
             }
 
             HStack(spacing: 10) {
-                Button("取消本轮提问") { Task { await store.cancelClarify(request, conversation: conversation) } }
+                Button(L10n.tr("取消本轮提问", "Cancel Questions")) { Task { await store.cancelClarify(request, conversation: conversation) } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
@@ -48,10 +50,10 @@ struct ClarifyCard: View {
 
                 if submitting {
                     ProgressView().controlSize(.small)
-                    Text("正在提交…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(L10n.tr("正在提交…", "Submitting…")).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
 
-                Button("确认并继续") {
+                Button(L10n.tr("确认并继续", "Confirm & Continue")) {
                     Task { await store.submitClarify(request, conversation: conversation) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -83,7 +85,7 @@ struct ClarifyCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let locked {
-                Label("已回答：\(displayAnswer(locked, for: question))", systemImage: "checkmark.circle.fill")
+                Label(L10n.tr("已回答：\(displayAnswer(locked, for: question))", "Answered: \(displayAnswer(locked, for: question))"), systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12))
                     .foregroundStyle(.green)
             } else {
@@ -125,7 +127,7 @@ struct ClarifyCard: View {
         if question.isOpenEnded || typing {
             ClarifyTextField(
                 text: draftBinding(question.qid),
-                placeholder: question.isOpenEnded ? "输入你的答案…" : "其他答案…",
+                placeholder: question.isOpenEnded ? L10n.tr("输入你的答案…", "Enter your answer…") : L10n.tr("其他答案…", "Other answer…"),
                 enabled: !conversation.submittingClarify.contains(request.id)
             )
             .frame(minHeight: 26, maxHeight: 90)
@@ -137,7 +139,7 @@ struct ClarifyCard: View {
                     Image(systemName: "circle")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.secondary)
-                    Text("其他（输入你的答案）")
+                    Text(L10n.tr("其他（输入你的答案）", "Other (enter your answer)"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
@@ -162,7 +164,7 @@ struct ClarifyCard: View {
         guard question.multiSelect,
               let data = answer.data(using: .utf8),
               let list = try? JSONDecoder().decode([String].self, from: data) else { return answer }
-        return list.joined(separator: "、")
+        return list.joined(separator: L10n.tr("、", ", "))
     }
 }
 

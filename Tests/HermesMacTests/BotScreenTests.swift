@@ -204,7 +204,7 @@ import XCTest
         await screen.open()
         XCTAssertNil(screen.status)
         XCTAssertFalse(screen.unsupported)
-        XCTAssertTrue(screen.error?.contains("无效桌面状态") == true)
+        XCTAssertTrue(screen.error?.contains(L10n.tr("无效桌面状态", "invalid desktop status")) == true)
         await screen.close(); screen.disconnected()
     }
 }

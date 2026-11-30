@@ -33,6 +33,6 @@ final class UpdateConfigurationTests: XCTestCase {
 
     func testVersionDisplayIncludesBuildAndHandlesUnbundledTests() {
         XCTAssertEqual(UpdateConfiguration(bundleIdentifier: nil, info: info).displayVersion, "1.2.3 (42)")
-        XCTAssertEqual(UpdateConfiguration(bundleIdentifier: nil, info: [:]).displayVersion, "开发版")
+        XCTAssertEqual(UpdateConfiguration(bundleIdentifier: nil, info: [:]).displayVersion, L10n.tr("开发版", "Dev"))
     }
 }

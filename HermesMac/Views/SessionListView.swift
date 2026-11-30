@@ -27,7 +27,7 @@ struct SessionListView: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
 
-                    TextField("搜索会话…", text: $store.search)
+                    TextField(L10n.tr("搜索会话…", "Search sessions…"), text: $store.search)
                         .textFieldStyle(.plain)
                         .font(.system(size: ChatTypography.scaled(12, for: fontSize)))
                         .focused($isSearchFocused)
@@ -64,7 +64,7 @@ struct SessionListView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("新会话 · ⌘N")
+                .help(L10n.tr("新会话 · ⌘N", "New Session · ⌘N"))
 
                 Button {
                     Task { await store.loadSessions(profile: store.selectedProfile, query: store.search) }
@@ -79,7 +79,7 @@ struct SessionListView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help("刷新会话")
+                .help(L10n.tr("刷新会话", "Refresh Sessions"))
             }
             .padding(.horizontal, 12)
             .padding(.top, 4)
@@ -93,18 +93,18 @@ struct SessionListView: View {
                         .font(.system(size: 26))
                         .foregroundStyle(.tertiary)
 
-                    Text(store.search.isEmpty ? "暂无会话" : "未找到匹配会话")
+                    Text(store.search.isEmpty ? L10n.tr("暂无会话", "No Sessions") : L10n.tr("未找到匹配会话", "No Matching Sessions"))
                         .font(.system(size: ChatTypography.scaled(13, for: fontSize), weight: .medium))
                         .foregroundStyle(.secondary)
 
                     if store.search.isEmpty {
-                        Button("新建会话") {
+                        Button(L10n.tr("新建会话", "New Session")) {
                             store.newSession()
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     } else {
-                        Button("清除搜索") {
+                        Button(L10n.tr("清除搜索", "Clear Search")) {
                             store.search = ""
                             store.searchChanged()
                         }
@@ -154,7 +154,7 @@ struct SessionListView: View {
                                 Button {
                                     Task { await store.loadSessions(profile: store.selectedProfile, more: true) }
                                 } label: {
-                                    Text("加载更多")
+                                    Text(L10n.tr("加载更多", "Load More"))
                                         .font(.system(size: ChatTypography.scaled(11, for: fontSize)))
                                         .foregroundStyle(.secondary)
                                 }
@@ -175,16 +175,16 @@ struct SessionListView: View {
             if store.listLoading && !currentSessions.isEmpty {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("加载中…").font(.system(size: ChatTypography.scaled(11, for: fontSize))).foregroundStyle(.secondary)
+                    Text(L10n.tr("加载中…", "Loading…")).font(.system(size: ChatTypography.scaled(11, for: fontSize))).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             }
         }
         .font(.system(size: ChatTypography.scaled(13, for: fontSize)))
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.35))
-        .alert("删除会话？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-            Button("取消", role: .cancel) { deleting = nil }
-            Button("删除", role: .destructive) {
+        .alert(L10n.tr("删除会话？", "Delete Session?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) { deleting = nil }
+            Button(L10n.tr("删除", "Delete"), role: .destructive) {
                 if let row = deleting {
                     let profile = deleteProfile
                     let service = deleteService
@@ -193,12 +193,13 @@ struct SessionListView: View {
                 deleting = nil
             }
         } message: {
-            Text("将永久删除“\(deleting?.title ?? "")”及其历史消息，此操作无法撤销。")
+            let sessionTitle = deleting?.title ?? ""
+            Text(L10n.tr("将永久删除“\(sessionTitle)”及其历史消息，此操作无法撤销。", "This will permanently delete “\(sessionTitle)” and its message history. This action cannot be undone."))
         }
-        .alert("重命名会话", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("标题", text: $title)
-            Button("取消", role: .cancel) { renaming = nil }
-            Button("保存") {
+        .alert(L10n.tr("重命名会话", "Rename Session"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField(L10n.tr("标题", "Title"), text: $title)
+            Button(L10n.tr("取消", "Cancel"), role: .cancel) { renaming = nil }
+            Button(L10n.tr("保存", "Save")) {
                 if let row = renaming, renameService == store.service {
                     let name = title
                     let owner = renameProfile
@@ -232,6 +233,7 @@ private struct SessionRowContainer: View {
             fontSize: fontSize,
             isSelected: isSelected,
             isPinned: isPinned,
+            language: L10n.language,
             onTogglePin: onTogglePin,
             onSelect: onSelect,
             onRename: onRename,
@@ -253,6 +255,7 @@ private struct SessionCardItem: View, Equatable {
     let fontSize: Double
     let isSelected: Bool
     let isPinned: Bool
+    let language: ResolvedLanguage
     let onTogglePin: () -> Void
     let onSelect: () -> Void
     let onRename: () -> Void
@@ -272,6 +275,7 @@ private struct SessionCardItem: View, Equatable {
         fontSize: Double,
         isSelected: Bool,
         isPinned: Bool,
+        language: ResolvedLanguage,
         onTogglePin: @escaping () -> Void,
         onSelect: @escaping () -> Void,
         onRename: @escaping () -> Void,
@@ -284,6 +288,7 @@ private struct SessionCardItem: View, Equatable {
         self.fontSize = fontSize
         self.isSelected = isSelected
         self.isPinned = isPinned
+        self.language = language
         self.onTogglePin = onTogglePin
         self.onSelect = onSelect
         self.onRename = onRename
@@ -302,6 +307,7 @@ private struct SessionCardItem: View, Equatable {
         lhs.fontSize == rhs.fontSize &&
         lhs.isSelected == rhs.isSelected &&
         lhs.isPinned == rhs.isPinned &&
+        lhs.language == rhs.language &&
         lhs.canRemove == rhs.canRemove
     }
 
@@ -324,8 +330,8 @@ private struct SessionCardItem: View, Equatable {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: ChatTypography.scaled(10, for: fontSize)))
                                 .foregroundStyle(.secondary)
-                                .accessibilityLabel("已置顶")
-                                .help("已置顶")
+                                .accessibilityLabel(L10n.tr("已置顶", "Pinned"))
+                                .help(L10n.tr("已置顶", "Pinned"))
                         }
                         Text(parsedTitle)
                             .font(.system(size: ChatTypography.scaled(12.5, for: fontSize), weight: isSelected ? .semibold : .medium))
@@ -336,15 +342,15 @@ private struct SessionCardItem: View, Equatable {
                         Spacer(minLength: 4)
 
                         if replyStatus == .uncertain {
-                            Label("待确认", systemImage: "questionmark.circle")
+                            Label(L10n.tr("待确认", "Unconfirmed"), systemImage: "questionmark.circle")
                                 .font(.system(size: ChatTypography.scaled(10, for: fontSize), weight: .medium))
                                 .foregroundStyle(.orange)
                                 .fixedSize()
-                                .help("此会话的发送或生成状态待确认，请打开会话查询状态")
+                                .help(L10n.tr("此会话的发送或生成状态待确认，请打开会话查询状态", "This session has an unconfirmed send or generation status. Open the session to check status."))
                         } else if replyStatus == .answering {
                             SessionReplyDot()
-                                .accessibilityLabel("正在生成回答")
-                                .help("此会话正在生成回答")
+                                .accessibilityLabel(L10n.tr("正在生成回答", "Generating reply"))
+                                .help(L10n.tr("此会话正在生成回答", "Generating reply in this session"))
                         } else if let date = parsedDate {
                             Text(date)
                                 .font(.system(size: ChatTypography.scaled(10, for: fontSize), weight: .regular))
@@ -389,22 +395,22 @@ private struct SessionCardItem: View, Equatable {
         .onHover { isHovered = $0 }
         .contextMenu {
             Button(action: onTogglePin) {
-                Label(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin")
+                Label(isPinned ? L10n.tr("取消置顶", "Unpin") : L10n.tr("置顶", "Pin"), systemImage: isPinned ? "pin.slash" : "pin")
             }
             Divider()
-            Button("重命名…") { onRename() }
-            Button("复制标题") {
+            Button(L10n.tr("重命名…", "Rename…")) { onRename() }
+            Button(L10n.tr("复制标题", "Copy Title")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(session.title, forType: .string)
             }
-            Button("复制会话 ID") {
+            Button(L10n.tr("复制会话 ID", "Copy Session ID")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(session.id, forType: .string)
             }
             Divider()
-            Button(action: onArchive) { Label("归档", systemImage: "archivebox") }
+            Button(action: onArchive) { Label(L10n.tr("归档", "Archive"), systemImage: "archivebox") }
                 .disabled(!canRemove)
-            Button(role: .destructive, action: onDelete) { Label("删除", systemImage: "trash") }
+            Button(role: .destructive, action: onDelete) { Label(L10n.tr("删除", "Delete"), systemImage: "trash") }
                 .disabled(!canRemove)
         }
     }
@@ -420,7 +426,11 @@ private struct SessionCardItem: View, Equatable {
             let hasMonth = months.contains { last.contains($0) }
             let hasTimeColon = last.contains(":") && hasMatch(timeColonRegex, in: last)
             let hasDateSlashOrDash = hasMatch(dateSlashOrDashRegex, in: last)
-            let hasRelative = last.contains("今天") || last.contains("昨天") || last.contains("前天")
+            let hasRelative = last.contains("今天")
+                || last.contains("昨天")
+                || last.contains("前天")
+                || last.localizedCaseInsensitiveContains("today")
+                || last.localizedCaseInsensitiveContains("yesterday")
 
             if hasMonth || hasTimeColon || hasDateSlashOrDash || hasRelative {
                 let mainTitle = parts.dropLast().joined(separator: " · ")
@@ -439,7 +449,7 @@ private struct SessionCardItem: View, Equatable {
                     return after
                 }
             }
-            return "定时任务 · 计划自动执行"
+            return L10n.tr("定时任务 · 计划自动执行", "Scheduled task · Automatic run")
         }
         return text
     }
@@ -470,10 +480,10 @@ enum SessionReplyStatus: Equatable {
     var accessibilityValue: String {
         switch self {
         case .idle: return ""
-        case .answering: return "回答中"
-        case .uncertain: return "待确认"
-        case .unread: return "回答已完成，未读"
-        case .awaitingApproval: return "等待审批"
+        case .answering: return L10n.tr("回答中", "Replying")
+        case .uncertain: return L10n.tr("待确认", "Unconfirmed")
+        case .unread: return L10n.tr("回答已完成，未读", "Reply completed, unread")
+        case .awaitingApproval: return L10n.tr("等待审批", "Awaiting Approval")
         }
     }
 

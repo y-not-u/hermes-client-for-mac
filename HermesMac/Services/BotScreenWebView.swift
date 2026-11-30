@@ -91,7 +91,7 @@ struct BotScreenWebView: NSViewRepresentable {
             }
             if !hasControl { focusedForControl = false }
             guard Self.validSocketURL(url) else {
-                failAttempt(id, message: "桌面连接地址无效")
+                failAttempt(id, message: L10n.tr("桌面连接地址无效", "Invalid desktop connection URL"))
                 return
             }
             if changed { startTimeout(id: id) }
@@ -116,7 +116,7 @@ struct BotScreenWebView: NSViewRepresentable {
                 let expired = await Self.sleep(for: duration)
                 guard expired, let self, !self.disposed, !self.attemptEnded,
                       self.id == id, self.attemptGeneration == generation else { return }
-                self.failAttempt(id, message: "桌面连接超时，请重新连接")
+                self.failAttempt(id, message: L10n.tr("桌面连接超时，请重新连接", "Desktop connection timed out. Please reconnect."))
             }
         }
         private nonisolated static func sleep(for duration: Duration) async -> Bool {
@@ -152,7 +152,7 @@ struct BotScreenWebView: NSViewRepresentable {
                 guard let self, !self.disposed, !self.attemptEnded, self.id == attempt,
                       self.attemptGeneration == generation, error != nil else { return }
                 // JavaScript/WebSocket errors may contain the ticket URL. Never surface their raw text.
-                self.failAttempt(attempt, message: "桌面显示组件无法连接，请重试")
+                self.failAttempt(attempt, message: L10n.tr("桌面显示组件无法连接，请重试", "Desktop viewer failed to connect. Please retry."))
             }
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -169,7 +169,7 @@ struct BotScreenWebView: NSViewRepresentable {
                 attemptEnded = true
                 cancelTimeout()
                 callback?(.disconnected(id, clean: body["clean"] as? Bool == true))
-            case "failed": failAttempt(id, message: "桌面连接失败，请重新连接")
+            case "failed": failAttempt(id, message: L10n.tr("桌面连接失败，请重新连接", "Desktop connection failed. Please reconnect."))
             default: break
             }
         }
@@ -181,7 +181,7 @@ struct BotScreenWebView: NSViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { failLoad() }
         private func failLoad() {
             guard !disposed, let id else { return }
-            failAttempt(id, message: "桌面显示组件加载失败，请重试")
+            failAttempt(id, message: L10n.tr("桌面显示组件加载失败，请重试", "Desktop viewer failed to load. Please retry."))
         }
         func dispose() {
             guard !disposed else { return }

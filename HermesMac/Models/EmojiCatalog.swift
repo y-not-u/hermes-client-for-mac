@@ -1634,10 +1634,38 @@ enum EmojiCatalog {
         "表情", "人物", "动物与自然", "食物", "活动", "旅行", "物品", "符号"
     ]
 
-    /// Substring search over keywords; empty query returns everything.
+    static func localizedCategory(_ category: String) -> String {
+        switch category {
+        case "表情":
+            return L10n.tr("表情", "Smileys")
+        case "人物":
+            return L10n.tr("人物", "People")
+        case "动物与自然":
+            return L10n.tr("动物与自然", "Animals & Nature")
+        case "食物":
+            return L10n.tr("食物", "Food & Drink")
+        case "活动":
+            return L10n.tr("活动", "Activities")
+        case "旅行":
+            return L10n.tr("旅行", "Travel & Places")
+        case "物品":
+            return L10n.tr("物品", "Objects")
+        case "符号":
+            return L10n.tr("符号", "Symbols")
+        default:
+            return category
+        }
+    }
+
+    /// Substring search over keywords, emoji, and category names; empty query returns everything.
     static func search(_ rawQuery: String) -> [Entry] {
         let q = rawQuery.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return entries }
-        return entries.filter { $0.keywords.contains(q) || $0.emoji == q }
+        return entries.filter {
+            $0.keywords.contains(q)
+                || $0.emoji == q
+                || localizedCategory($0.category).lowercased().contains(q)
+                || $0.category.lowercased().contains(q)
+        }
     }
 }

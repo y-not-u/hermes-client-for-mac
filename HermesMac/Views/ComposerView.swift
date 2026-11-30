@@ -65,10 +65,10 @@ struct ComposerView: View {
     private var keyboardHints: some View {
         HStack(spacing: 5) {
             KeyCap("Enter")
-            Text(isRunning ? "引导" : "发送")
+            Text(isRunning ? L10n.tr("引导", "to Steer") : L10n.tr("发送", "to Send"))
             Text("·")
             HStack(spacing: 2) { KeyCap("Shift"); Text("+"); KeyCap("Enter") }
-            Text("换行")
+            Text(L10n.tr("换行", "for New Line"))
         }
         .font(.system(size: 11))
         .foregroundStyle(.tertiary)
@@ -77,7 +77,7 @@ struct ComposerView: View {
     }
 
     private var compactKeyboardHints: some View {
-        Text(isRunning ? "Enter 引导 · ⇧Enter 换行" : "Enter 发送 · ⇧Enter 换行")
+        Text(isRunning ? L10n.tr("Enter 引导 · ⇧Enter 换行", "Enter to Steer · ⇧Enter for New Line") : L10n.tr("Enter 发送 · ⇧Enter 换行", "Enter to Send · ⇧Enter for New Line"))
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)
             .lineLimit(1)
@@ -103,15 +103,15 @@ private struct QuickCommandChipsRow: View {
     var body: some View {
         let isEmptyState = store.draft.isEmpty && store.draftAttachments.isEmpty
         HStack(spacing: 8) {
-            QuickChip(title: "/status", description: "状态") {
+            QuickChip(title: "/status", description: L10n.tr("状态", "Status")) {
                 store.draft = "/status"
                 store.submitDraft()
             }
-            QuickChip(title: "/model", description: "模型") {
+            QuickChip(title: "/model", description: L10n.tr("模型", "Model")) {
                 store.draft = "/model"
                 store.submitDraft()
             }
-            QuickChip(title: "/profile", description: "角色") {
+            QuickChip(title: "/profile", description: L10n.tr("角色", "Profile")) {
                 store.draft = "/profile"
                 store.submitDraft()
             }
@@ -146,7 +146,7 @@ private struct AttachmentStripView: View {
             }
             .frame(height: 48)
             if store.sendingAttachments || isRunning {
-                Text(store.sendingAttachments ? "正在上传附件…" : "附件将在当前回复结束后可发送")
+                Text(store.sendingAttachments ? L10n.tr("正在上传附件…", "Uploading attachments…") : L10n.tr("附件将在当前回复结束后可发送", "Attachments can be sent after the current reply finishes"))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -156,6 +156,7 @@ private struct AttachmentStripView: View {
 private struct AttachmentCardView: View, Equatable {
     let attachment: ComposerAttachment
     let disabled: Bool
+    var language: ResolvedLanguage = L10n.language
     let onRemove: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -163,6 +164,7 @@ private struct AttachmentCardView: View, Equatable {
             && lhs.attachment.name == rhs.attachment.name
             && lhs.attachment.data.count == rhs.attachment.data.count
             && lhs.disabled == rhs.disabled
+            && lhs.language == rhs.language
     }
 
     var body: some View {
@@ -181,7 +183,7 @@ private struct AttachmentCardView: View, Equatable {
             .frame(maxWidth: 180, alignment: .leading)
             Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain)
-                .help("移除附件 \(attachment.name)")
+                .help(L10n.tr("移除附件 \(attachment.name)", "Remove attachment \(attachment.name)"))
                 .disabled(disabled)
         }
         .padding(6)
@@ -221,7 +223,7 @@ private struct ComposerPlaceholderView: View {
 
     var body: some View {
         if store.draft.isEmpty {
-            Text(isEnabled ? (isRunning ? "补充要求或修改方向… (Enter 引导)" : "向 \(store.profileTitle) 发送消息… (Enter 发送)") : "当前连接不可用或处于只读状态")
+            Text(isEnabled ? (isRunning ? L10n.tr("补充要求或修改方向… (Enter 引导)", "Add instructions or steer… (Enter to Steer)") : L10n.tr("向 \(store.profileTitle) 发送消息… (Enter 发送)", "Message \(store.profileTitle)… (Enter to Send)")) : L10n.tr("当前连接不可用或处于只读状态", "Connection unavailable or session is read-only"))
                 .font(.system(size: fontSize))
                 .foregroundStyle(Color(nsColor: .placeholderTextColor))
                 .padding(.horizontal, 6)
@@ -265,7 +267,7 @@ private struct SubmitButton: View {
             }
             .buttonStyle(.plain)
             .disabled(!store.connected)
-            .help("停止当前生成")
+            .help(L10n.tr("停止当前生成", "Stop generating"))
         } else {
             Button {
                 store.submitDraft()
@@ -283,7 +285,7 @@ private struct SubmitButton: View {
             }
             .buttonStyle(.plain)
             .disabled(!store.canSend)
-            .help(store.canSend ? "发送消息 (Enter)" : "无法发送")
+            .help(store.canSend ? L10n.tr("发送消息 (Enter)", "Send message (Enter)") : L10n.tr("无法发送", "Cannot send"))
         }
     }
 }

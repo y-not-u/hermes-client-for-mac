@@ -12,14 +12,14 @@ enum RemoteFileDecoder {
         guard let comma = value.firstIndex(of: ","),
               value[..<comma].lowercased().hasPrefix("data:"),
               value[..<comma].lowercased().hasSuffix(";base64") else {
-            throw ClientError(message: "文件接口未返回有效的文件内容")
+            throw ClientError(message: L10n.tr("文件接口未返回有效的文件内容", "File endpoint did not return valid file content"))
         }
         let encoded = value[value.index(after: comma)...]
         guard encoded.utf8.count <= ((maxBytes + 2) / 3) * 4 else {
-            throw ClientError(message: "文件超过 16 MB，无法下载")
+            throw ClientError(message: L10n.tr("文件超过 16 MB，无法下载", "File exceeds 16 MB and cannot be downloaded"))
         }
         guard let data = Data(base64Encoded: String(encoded)), data.count <= maxBytes else {
-            throw ClientError(message: "文件数据损坏或过大")
+            throw ClientError(message: L10n.tr("文件数据损坏或过大", "File data is corrupted or too large"))
         }
         return data
     }
@@ -63,14 +63,14 @@ enum RemoteImageDecoder {
         guard let comma = value.firstIndex(of: ","),
               value[..<comma].lowercased().hasPrefix("data:image/"),
               value[..<comma].lowercased().hasSuffix(";base64") else {
-            throw ClientError(message: "图片接口未返回有效的图片内容")
+            throw ClientError(message: L10n.tr("图片接口未返回有效的图片内容", "Image endpoint did not return valid image content"))
         }
         let encoded = value[value.index(after: comma)...]
         guard encoded.utf8.count <= ((maxBytes + 2) / 3) * 4 else {
-            throw ClientError(message: "图片超过 16 MB，无法预览")
+            throw ClientError(message: L10n.tr("图片超过 16 MB，无法预览", "Image exceeds 16 MB and cannot be previewed"))
         }
         guard let data = Data(base64Encoded: String(encoded)), !data.isEmpty, data.count <= maxBytes else {
-            throw ClientError(message: "图片数据损坏或过大")
+            throw ClientError(message: L10n.tr("图片数据损坏或过大", "Image data is corrupted or too large"))
         }
         return data
     }
@@ -78,7 +78,7 @@ enum RemoteImageDecoder {
     static func file(_ data: Data, url: URL) throws -> RemoteImageFile {
         guard data.count <= maxBytes,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            throw ClientError(message: "无法解码图片，或图片尺寸过大")
+            throw ClientError(message: L10n.tr("无法解码图片，或图片尺寸过大", "Unable to decode image, or image dimensions are too large"))
         }
         return try file(source, url: url)
     }
@@ -86,7 +86,7 @@ enum RemoteImageDecoder {
     static func cachedFile(at url: URL) throws -> RemoteImageFile {
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes,
               let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            throw ClientError(message: "无法读取图片缓存")
+            throw ClientError(message: L10n.tr("无法读取图片缓存", "Unable to read image cache"))
         }
         return try file(source, url: url)
     }
@@ -155,14 +155,14 @@ enum RemoteImageDecoder {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else {
-            throw ClientError(message: "无法解码图片，或图片尺寸过大")
+            throw ClientError(message: L10n.tr("无法解码图片，或图片尺寸过大", "Unable to decode image, or image dimensions are too large"))
         }
         let preview = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(preview, UTType.png.identifier as CFString, 1, nil) else {
-            throw ClientError(message: "无法生成图片预览")
+            throw ClientError(message: L10n.tr("无法生成图片预览", "Unable to generate image preview"))
         }
         CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ClientError(message: "无法生成图片预览") }
+        guard CGImageDestinationFinalize(destination) else { throw ClientError(message: L10n.tr("无法生成图片预览", "Unable to generate image preview")) }
         return (preview as Data, image, width, height)
     }
 }

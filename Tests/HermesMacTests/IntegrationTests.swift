@@ -327,7 +327,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.removeSession(row, archive: true, profile: "a", service: client.service)
         XCTAssertEqual(store.selectedSession, row.id)
         XCTAssertTrue(store.sessions["a", default: []].contains { $0.id == row.id })
-        XCTAssertTrue(store.error?.contains("刷新后重试") == true)
+        XCTAssertTrue(store.error?.contains(L10n.tr("刷新后重试", "refresh and try again")) == true)
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["session_writes"].array.count, 1)
     }
@@ -386,7 +386,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.send()
         XCTAssertTrue(c.generating)
         XCTAssertEqual(store.draft, "")
-        XCTAssertEqual(c.messages.last?.deliveryStatus, "已提交补充，等待执行边界")
+        XCTAssertEqual(c.messages.last?.deliveryStatus, DeliveryStatus.steerSubmitted.localizedTitle)
         try await emit(c.key.storedID, type: "message.delta", text: " continued")
         try await eventually { c.messages.first { $0.role == "assistant" }?.text == "partial before continued" }
         XCTAssertTrue(c.generating)
@@ -411,7 +411,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         _ = try await fixture(["action": .string("configure"), "correction_delay": .number(0.3)])
         store.draft = "first supplement"
         let sending = Task { await store.send() }
-        try await eventually { c.messages.last?.deliveryStatus == "正在提交…" }
+        try await eventually { c.messages.last?.deliveryStatus == DeliveryStatus.submitting.localizedTitle }
         try await emit(c.key.storedID, type: "message.delta", text: " while submitting")
         try await eventually { c.messages.first { $0.role == "assistant" }?.text == "partial while submitting" }
         await sending.value
@@ -434,7 +434,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         store.draft = "original"; await store.send()
         _ = try await fixture(["action": .string("configure"), "correction_error": .number(4010)])
         store.draft = "guidance"; await store.send()
-        XCTAssertEqual(store.current?.messages.last?.deliveryStatus, "已排队，等待下一轮")
+        XCTAssertEqual(store.current?.messages.last?.deliveryStatus, DeliveryStatus.queuedNextTurn.localizedTitle)
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["requests"].array.suffix(2).map { $0["method"].string }, ["session.steer", "prompt.submit"])
         XCTAssertFalse(store.current?.uncertain == true)
@@ -466,7 +466,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["requests"].array.filter { $0["method"].string == "prompt.submit" }.count, 2)
         XCTAssertEqual(store.current?.messages.filter { $0.text == "follow up" }.count, 1)
-        XCTAssertEqual(store.current?.messages.first { $0.text == "follow up" }?.deliveryStatus, "已提交下一轮")
+        XCTAssertEqual(store.current?.messages.first { $0.text == "follow up" }?.deliveryStatus, DeliveryStatus.submittedNextTurn.localizedTitle)
     }
 
     func testCorrectionRefusalRestoresDraftWithoutRetry() async throws {
@@ -478,7 +478,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         store.draft = originalDraft; await store.send()
         XCTAssertEqual(store.draft, originalDraft)
         XCTAssertEqual(store.current?.messages.last?.text, "retry manually")
-        XCTAssertEqual(store.current?.messages.last?.deliveryStatus, "提交失败")
+        XCTAssertEqual(store.current?.messages.last?.deliveryStatus, DeliveryStatus.failed.localizedTitle)
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["requests"].array.last?["method"].string, "session.steer")
     }
@@ -491,7 +491,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         _ = try await fixture(["action": .string("configure"), "drop_on_correction": .bool(true)])
         store.draft = "unknown"; await store.send()
         XCTAssertTrue(c.uncertain)
-        XCTAssertEqual(c.messages.last?.deliveryStatus, "提交结果未知")
+        XCTAssertEqual(c.messages.last?.deliveryStatus, DeliveryStatus.unknown.localizedTitle)
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["requests"].array.filter { $0["method"].string == "prompt.submit" }.count, 1)
         XCTAssertFalse(stats["requests"].array.contains { $0["method"].string == "session.redirect" })
@@ -509,7 +509,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.selectProfile("b"); store.draft = "unsent B"
         await sending.value
         XCTAssertEqual(store.draft, "unsent B")
-        XCTAssertEqual(c.messages.last?.deliveryStatus, "已提交补充，等待执行边界")
+        XCTAssertEqual(c.messages.last?.deliveryStatus, DeliveryStatus.steerSubmitted.localizedTitle)
         await store.selectProfile("a")
         store.newSession(); store.draft = "another session"
         XCTAssertTrue(store.canSend)

@@ -34,7 +34,12 @@ import OSLog
         guard !isAppActive() else { return }
         pendingReplyCount += 1
         updateDockBadge(String(pendingReplyCount))
-        send(title: "\(profile) 回复已完成", text: text, fallback: "打开 Hermes 查看回复。", kind: "reply")
+        send(
+            title: L10n.tr("\(profile) 回复已完成", "\(profile) reply completed"),
+            text: text,
+            fallback: L10n.tr("打开 Hermes 查看回复。", "Open Hermes to view the reply."),
+            kind: "reply"
+        )
     }
 
     @objc func clearReplyBadge() {
@@ -43,7 +48,12 @@ import OSLog
     }
 
     func approvalRequested(profile: String, description: String) {
-        send(title: "\(profile) 等待审批", text: description, fallback: "打开 Hermes 查看并处理审批请求。", kind: "approval")
+        send(
+            title: L10n.tr("\(profile) 等待审批", "\(profile) awaiting approval"),
+            text: description,
+            fallback: L10n.tr("打开 Hermes 查看并处理审批请求。", "Open Hermes to review and handle the approval request."),
+            kind: "approval"
+        )
     }
 
     private func send(title: String, text: String, fallback: String, kind: String) {

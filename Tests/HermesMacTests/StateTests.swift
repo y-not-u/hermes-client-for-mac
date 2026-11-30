@@ -242,7 +242,11 @@ import AppKit
         XCTAssertEqual(CodeContentView.viewportHeight(for: String(repeating: "line\n", count: 500)), 360)
     }
 
-    func testLazyTranscriptLayoutWithWideCodeAndStreamingFences() {
+    func testLazyTranscriptLayoutWithWideCodeAndStreamingFences() throws {
+        let suite = "HermesCodeWrapLayout-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -263,10 +267,24 @@ import AppKit
                 .frame(maxWidth: .infinity)
             }
             .cleanScrollBars()
+            .defaultAppStorage(defaults)
         }
+        func collectCodeScrolls(in view: NSView) -> [NSScrollView] {
+            var result: [NSScrollView] = []
+            func walk(_ current: NSView) {
+                if let scroll = current as? NSScrollView, scroll.documentView is NSTextView {
+                    result.append(scroll)
+                }
+                current.subviews.forEach(walk)
+            }
+            walk(view)
+            return result
+        }
+
+        // Default mode wraps long lines within the code block viewport.
         let hosting = NSHostingView(rootView: transcript(blocks))
         window.contentView = hosting
-        let start = Date()
+        let wrappedStart = Date()
         for index in 0..<12 {
             let width: CGFloat = index.isMultiple(of: 2) ? 320 : 900
             hosting.frame = NSRect(x: 0, y: 0, width: width, height: 600)
@@ -274,17 +292,125 @@ import AppKit
             hosting.layoutSubtreeIfNeeded()
             XCTAssertTrue(hosting.fittingSize.height.isFinite)
         }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 8, "Lazy layout should settle promptly during resize and streaming")
-        var codeScrolls: [NSScrollView] = []
-        func collect(_ view: NSView) {
-            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { codeScrolls.append(scroll) }
-            view.subviews.forEach(collect)
+        XCTAssertLessThan(Date().timeIntervalSince(wrappedStart), 8, "Wrapped lazy layout should settle promptly during resize and streaming")
+        let wrappedScrolls = collectCodeScrolls(in: hosting)
+        XCTAssertFalse(wrappedScrolls.isEmpty, "Code should use native scroll views")
+        XCTAssertTrue(wrappedScrolls.allSatisfy { !$0.hasHorizontalScroller })
+        XCTAssertTrue(wrappedScrolls.allSatisfy { ($0.documentView?.frame.width ?? .infinity) <= $0.bounds.width + 1 })
+        XCTAssertTrue(wrappedScrolls.allSatisfy { $0.frame.height <= 360 })
+        XCTAssertTrue(wrappedScrolls.allSatisfy { ($0.documentView as? NSTextView)?.isSelectable == true })
+
+        // Unwrapped mode keeps horizontal scrolling for wide lines.
+        defaults.set(false, forKey: CodeBlockDisplay.wrapKey)
+        let unwrappedHosting = NSHostingView(rootView: transcript(blocks))
+        window.contentView = unwrappedHosting
+        let unwrappedStart = Date()
+        for index in 0..<12 {
+            let width: CGFloat = index.isMultiple(of: 2) ? 320 : 900
+            unwrappedHosting.frame = NSRect(x: 0, y: 0, width: width, height: 600)
+            unwrappedHosting.rootView = transcript(blocks + "\n```python\n" + String(repeating: "x", count: index * 100))
+            unwrappedHosting.layoutSubtreeIfNeeded()
+            XCTAssertTrue(unwrappedHosting.fittingSize.height.isFinite)
         }
-        collect(hosting)
-        XCTAssertFalse(codeScrolls.isEmpty, "Code should use native scroll views")
-        XCTAssertTrue(codeScrolls.contains { ($0.documentView?.frame.width ?? 0) > 900 })
-        XCTAssertTrue(codeScrolls.allSatisfy { $0.frame.height <= 360 })
-        XCTAssertTrue(codeScrolls.allSatisfy { ($0.documentView as? NSTextView)?.isSelectable == true })
+        XCTAssertLessThan(Date().timeIntervalSince(unwrappedStart), 8, "Unwrapped lazy layout should settle promptly during resize and streaming")
+        let unwrappedScrolls = collectCodeScrolls(in: unwrappedHosting)
+        XCTAssertFalse(unwrappedScrolls.isEmpty, "Code should use native scroll views")
+        XCTAssertTrue(unwrappedScrolls.contains { ($0.documentView?.frame.width ?? 0) > 900 })
+        XCTAssertTrue(unwrappedScrolls.allSatisfy { $0.hasHorizontalScroller })
+        XCTAssertTrue(unwrappedScrolls.allSatisfy { $0.frame.height <= 360 })
+        XCTAssertTrue(unwrappedScrolls.allSatisfy { ($0.documentView as? NSTextView)?.isSelectable == true })
+    }
+
+    func testCodeWrapModeMeasurementAndLiveToggle() throws {
+        let shortHeight = CodeContentView.wrappedViewportHeight(for: "let x = 1", fontSize: 12.5, width: 320)
+        let longLine = String(repeating: "let longVariableName = 42; ", count: 14)
+        let wideWrapped = CodeContentView.wrappedViewportHeight(for: longLine, fontSize: 12.5, width: 480)
+        let narrowWrapped = CodeContentView.wrappedViewportHeight(for: longLine, fontSize: 12.5, width: 240)
+        XCTAssertGreaterThan(wideWrapped, shortHeight)
+        XCTAssertGreaterThan(narrowWrapped, wideWrapped)
+        XCTAssertLessThanOrEqual(narrowWrapped, CodeContentView.maximumHeight)
+
+        let chineseLine = String(repeating: "中文注释与代码混合测试_value ", count: 12)
+        let chineseWrapped = CodeContentView.wrappedViewportHeight(for: chineseLine, fontSize: 12.5, width: 260)
+        XCTAssertGreaterThan(chineseWrapped, shortHeight)
+
+        let hugeStart = Date()
+        let hugeSingleLine = CodeContentView.wrappedViewportHeight(for: String(repeating: "x", count: 20_000), fontSize: 12.5, width: 400)
+        let hugeMultiline = CodeContentView.wrappedViewportHeight(for: String(repeating: "line\n", count: 500), fontSize: 12.5, width: 400)
+        XCTAssertEqual(hugeSingleLine, CodeContentView.maximumHeight)
+        XCTAssertEqual(hugeMultiline, CodeContentView.maximumHeight)
+        XCTAssertLessThan(Date().timeIntervalSince(hugeStart), 0.2, "Large code blocks must short-circuit wrapped measurement")
+
+        // Live toggling on the same view preserves text view identity and selection.
+        let hosting = NSHostingView(rootView: CodeContentView(code: longLine, fontSize: 12.5, wrapLines: false))
+        hosting.frame = NSRect(x: 0, y: 0, width: 360, height: 300)
+        hosting.layoutSubtreeIfNeeded()
+        func findScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { return scroll }
+            return view.subviews.lazy.compactMap { findScroll(in: $0) }.first
+        }
+        let scroll = try XCTUnwrap(findScroll(in: hosting))
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertGreaterThan(text.frame.width, 360)
+        let unwrappedHeight = text.frame.height
+        let selection = NSRange(location: 4, length: 12)
+        text.setSelectedRange(selection)
+
+        hosting.rootView = CodeContentView(code: longLine, fontSize: 12.5, wrapLines: true)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertTrue(findScroll(in: hosting)?.documentView === text)
+        XCTAssertEqual(text.selectedRange(), selection)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertEqual(text.textContainer?.widthTracksTextView, true)
+        XCTAssertLessThanOrEqual(text.frame.width, scroll.bounds.width + 1)
+        XCTAssertGreaterThan(text.frame.height, unwrappedHeight)
+
+        let wrappedHeightAt360 = text.frame.height
+        hosting.frame = NSRect(x: 0, y: 0, width: 220, height: 300)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(text.frame.width, scroll.bounds.width + 1)
+        XCTAssertGreaterThan(text.frame.height, wrappedHeightAt360)
+
+        hosting.rootView = CodeContentView(code: longLine, fontSize: 12.5, wrapLines: false)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertGreaterThan(text.frame.width, 360)
+        XCTAssertEqual(text.selectedRange(), selection)
+    }
+
+    func testCodeBlockWrapPreferenceUpdatesLiveInMarkdownView() async throws {
+        let suite = "HermesCodeWrapPref-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let longCode = String(repeating: "let item = computeValue(); ", count: 20)
+        let markdown = "```swift\n\(longCode)\n```"
+        let hosting = NSHostingView(rootView: MarkdownView(text: markdown).defaultAppStorage(defaults))
+        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 400)
+        hosting.layoutSubtreeIfNeeded()
+
+        func findScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentView is NSTextView { return scroll }
+            return view.subviews.lazy.compactMap { findScroll(in: $0) }.first
+        }
+
+        let scroll = try XCTUnwrap(findScroll(in: hosting))
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertLessThanOrEqual(text.frame.width, scroll.bounds.width + 1)
+
+        defaults.set(false, forKey: CodeBlockDisplay.wrapKey)
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertGreaterThan(text.frame.width, scroll.bounds.width)
+
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+        try await Task.sleep(for: .milliseconds(50))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertFalse(scroll.hasHorizontalScroller)
+        XCTAssertLessThanOrEqual(text.frame.width, scroll.bounds.width + 1)
     }
 
     func testToolLogLayoutRemainsBoundedDuringResizeAndCollapse() {

@@ -8,6 +8,38 @@ struct ProfileStatusBadges: Equatable {
     var hasUnread = false
 }
 
+enum ConnectionStatus: Equatable {
+    case disconnected
+    case connecting
+    case connected
+    case failed
+    case waitingReconnect
+    case reconnecting
+    case disconnectedWaitingReconnect
+    case custom(String)
+
+    var localizedTitle: String {
+        switch self {
+        case .disconnected:
+            return L10n.tr("未连接", "Disconnected")
+        case .connecting:
+            return L10n.tr("连接中…", "Connecting…")
+        case .connected:
+            return L10n.tr("已连接", "Connected")
+        case .failed:
+            return L10n.tr("连接失败", "Connection Failed")
+        case .waitingReconnect:
+            return L10n.tr("等待自动重连…", "Waiting to reconnect…")
+        case .reconnecting:
+            return L10n.tr("正在自动重连…", "Reconnecting…")
+        case .disconnectedWaitingReconnect:
+            return L10n.tr("已断开 · 等待重连", "Disconnected · Waiting to reconnect")
+        case .custom(let raw):
+            return raw
+        }
+    }
+}
+
 @MainActor @Observable final class AppStore {
     let botScreen = BotScreenStore()
     /// Restored at init so the first frame already matches the saved pane state.
@@ -19,7 +51,8 @@ struct ProfileStatusBadges: Equatable {
     var selectedSession: String?
     var sessions: [String: [SessionSummary]] = [:]
     var conversations: [ConversationKey: Conversation] = [:]
-    var connection = "未连接"
+    private(set) var connectionStatus: ConnectionStatus = .disconnected
+    var connection: String { connectionStatus.localizedTitle }
     var connected = false
     var connecting = false
     var error: String?
@@ -37,7 +70,7 @@ struct ProfileStatusBadges: Equatable {
         let combined = draftAttachments + attachments
         guard combined.count <= ComposerAttachment.maxCount,
               combined.reduce(0, { $0 + $1.data.count }) <= ComposerAttachment.maxTotalBytes else {
-            error = "最多添加 8 个附件，总大小不能超过 32 MB"
+            error = L10n.tr("最多添加 8 个附件，总大小不能超过 32 MB", "Up to 8 attachments allowed (32 MB total max)")
             return
         }
         attachmentDrafts[modelContext] = combined
@@ -136,13 +169,13 @@ struct ProfileStatusBadges: Equatable {
     var current: Conversation? { currentKey.flatMap { conversations[$0] } }
     func image(for request: RemoteImageRequest) async throws -> RemoteImageFile {
         guard let client, client.service == request.conversation.service else {
-            throw ClientError(message: "请先连接图片所属的 Hermes 服务")
+            throw ClientError(message: L10n.tr("请先连接图片所属的 Hermes 服务", "Please connect to the Hermes Server that owns this image first"))
         }
         return try await imageCache.image(for: request) { try await client.imageData(for: request) }
     }
     func file(for request: RemoteFileRequest) async throws -> Data {
         guard let client, client.service == request.conversation.service else {
-            throw ClientError(message: "请先连接文件所属的 Hermes 服务")
+            throw ClientError(message: L10n.tr("请先连接文件所属的 Hermes 服务", "Please connect to the Hermes Server that owns this file first"))
         }
         return try await client.fileData(for: request)
     }
@@ -278,10 +311,10 @@ struct ProfileStatusBadges: Equatable {
                 let snapshot = try await client.execute(.createSession(profile: profile))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
-                guard !id.isEmpty else { throw ClientError(message: "服务未返回持久会话 ID，请升级 Hermes") }
+                guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
                 let key = ConversationKey(service: service, profile: profile, storedID: id)
                 c = Conversation(key: key); c.snapshot(snapshot); conversations[key] = c; touchConversation(key); bind(c)
-                sessions[profile, default: []].insert(SessionSummary(id: id, title: "新会话"), at: 0)
+                sessions[profile, default: []].insert(SessionSummary(id: id, title: L10n.tr("新会话", "New Session")), at: 0)
                 // Keep the user's draft while moving it into the newly created session.
                 if navigation == origin {
                     local.update(service) {
@@ -295,7 +328,7 @@ struct ProfileStatusBadges: Equatable {
                 }
             }
             guard epoch == generation, navigation == origin, currentKey == c.key else { return }
-            guard let runtime = c.runtimeID, !runtime.isEmpty else { throw ClientError(message: "会话未恢复，请重连后再切换模型") }
+            guard let runtime = c.runtimeID, !runtime.isEmpty else { throw ClientError(message: L10n.tr("会话未恢复，请重连后再切换模型", "Session is not restored yet. Please reconnect before switching models.")) }
             let result = try await client.execute(.setModel(profile: profile, runtimeID: runtime,
                                                            choice: choice, confirmed: confirmation != nil))
             guard epoch == generation else { return }
@@ -307,7 +340,7 @@ struct ProfileStatusBadges: Equatable {
                 return
             }
             guard result["key"].string == "model", !result["value"].string.isEmpty else {
-                throw ClientError(message: "服务未确认模型切换，请刷新模型列表检查当前状态")
+                throw ClientError(message: L10n.tr("服务未确认模型切换，请刷新模型列表检查当前状态", "Server did not confirm the model switch. Refresh the model list to check the current state."))
             }
             let context = ModelPickerContext(service: c.key.service, profile: profile, sessionID: c.key.storedID)
             // Invalidate reads started before the mutation's response.
@@ -366,7 +399,7 @@ struct ProfileStatusBadges: Equatable {
             generation = attempt; activated = true
             let epoch = attempt
             botScreen.disconnected()
-            client?.disconnect(); client = next; connected = false; connecting = true; connection = "连接中…"; error = nil
+            client?.disconnect(); client = next; connected = false; connecting = true; connectionStatus = .connecting; error = nil
             models.reset(); modelSwitching = []; modelConfirmation = nil
             modelSettingsCatalog = nil; fallbackChain = []; modelSettingsError = nil; modelSettingsLoading = false; mainModelSaving = false; fallbackSaving = false
             sendingSessions = []; creatingSessions = [:]; routes = [:]; earlyFrames = [:]; buffered = []; flushTask?.cancel(); flushTask = nil
@@ -379,7 +412,7 @@ struct ProfileStatusBadges: Equatable {
             guard connectionAttempt == attempt else { return }
             if !activated { self.error = error.localizedDescription; return }
             guard attempt == generation else { return }
-            connecting = false; connected = false; connection = "连接失败"; self.error = error.localizedDescription
+            connecting = false; connected = false; connectionStatus = .failed; self.error = error.localizedDescription
             if HermesClient.isTransientConnectionError(error), let client {
                 scheduleReconnect(client, epoch: attempt)
             }
@@ -389,7 +422,7 @@ struct ProfileStatusBadges: Equatable {
         routes = [:]; earlyFrames = [:]
         try await loadProfiles(client, epoch: epoch)
         guard epoch == generation, !Task.isCancelled else { return }
-        connected = true; connecting = false; connection = "已连接"; error = nil
+        connected = true; connecting = false; connectionStatus = .connected; error = nil
         for conversation in Array(conversations.values) where profiles.contains(where: { $0.name == conversation.key.profile }) {
             guard epoch == generation, !Task.isCancelled else { return }
             guard conversations[conversation.key] === conversation else { continue }
@@ -401,7 +434,7 @@ struct ProfileStatusBadges: Equatable {
     }
     private func scheduleReconnect(_ client: HermesClient, epoch: UUID) {
         guard reconnectTask == nil else { return }
-        connecting = true; connection = "等待自动重连…"
+        connecting = true; connectionStatus = .waitingReconnect
         reconnectTask = Task { [weak self] in
             let delays = [2, 4, 8, 16, 30]
             var attempt = 0
@@ -409,7 +442,7 @@ struct ProfileStatusBadges: Equatable {
                 do { try await Task.sleep(for: .seconds(delays[min(attempt, delays.count - 1)])) }
                 catch { return }
                 guard let self, epoch == self.generation, !Task.isCancelled else { return }
-                self.connection = "正在自动重连…"
+                self.connectionStatus = .reconnecting
                 do {
                     try await client.connect()
                     guard epoch == self.generation, !Task.isCancelled else { return }
@@ -421,10 +454,10 @@ struct ProfileStatusBadges: Equatable {
                     guard epoch == self.generation, !Task.isCancelled else { return }
                     self.connected = false; self.error = error.localizedDescription
                     if !HermesClient.isTransientConnectionError(error) {
-                        self.connecting = false; self.connection = "连接失败"; self.reconnectTask = nil
+                        self.connecting = false; self.connectionStatus = .failed; self.reconnectTask = nil
                         return
                     }
-                    self.connection = "等待自动重连…"
+                    self.connectionStatus = .waitingReconnect
                     attempt += 1
                 }
             }
@@ -437,7 +470,7 @@ struct ProfileStatusBadges: Equatable {
         profiles = values.sorted { (order.firstIndex(of: $0.name) ?? Int.max, $0.name) < (order.firstIndex(of: $1.name) ?? Int.max, $1.name) }
         local.update(service) { $0.profileOrder = profiles.map(\.name) }
         let names = Set(profiles.map(\.name))
-        for c in conversations.values where !names.contains(c.key.profile) { c.generating = false; c.uncertain = false; c.readOnlyReason = "此 profile 已被删除"; c.approvals = []; c.clarifyRequests = [] }
+        for c in conversations.values where !names.contains(c.key.profile) { c.generating = false; c.uncertain = false; c.readOnlyState = .profileDeleted; c.approvals = []; c.clarifyRequests = [] }
     }
     private func installCallbacks(_ client: HermesClient, epoch: UUID) {
         client.onFrame = { [weak self] frame in
@@ -459,7 +492,7 @@ struct ProfileStatusBadges: Equatable {
             self.flushTask?.cancel(); self.flushTask = nil
             let frames = self.buffered; self.buffered = []; frames.forEach { self.route($0) }
             self.botScreen.disconnected()
-            self.connected = false; self.connection = "已断开 · 等待重连"; self.error = error.localizedDescription
+            self.connected = false; self.connectionStatus = .disconnectedWaitingReconnect; self.error = error.localizedDescription
             for c in self.conversations.values { if c.generating { c.uncertain = true }; c.runtimeID = nil }
             self.scheduleReconnect(client, epoch: epoch)
         }
@@ -594,7 +627,7 @@ struct ProfileStatusBadges: Equatable {
         await resume(c, client: client, epoch: generation)
     }
     private func resume(_ c: Conversation, client: HermesClient, epoch: UUID) async {
-        guard !(c.loading && c.loadingEpoch == epoch), c.readOnlyReason != "此 profile 已被删除" else { return }
+        guard !(c.loading && c.loadingEpoch == epoch), c.readOnlyState != .profileDeleted else { return }
         c.loading = true; c.loadingEpoch = epoch
         defer { if c.loadingEpoch == epoch { c.loading = false; c.loadingEpoch = nil; pruneConversationCache() } }
         // Fetch a bounded display page over HTTP, never the full model/tool history
@@ -624,7 +657,7 @@ struct ProfileStatusBadges: Equatable {
             c.historyBacklog = []
         } catch {
             guard epoch == generation else { return }
-            historyError = "历史消息加载失败：\(error.localizedDescription)"
+            historyError = L10n.tr("历史消息加载失败：\(error.localizedDescription)", "Failed to load message history: \(error.localizedDescription)")
         }
         do {
             let snapshot = try await client.execute(.resumeSession(profile: c.key.profile, sessionID: c.key.storedID))
@@ -638,7 +671,7 @@ struct ProfileStatusBadges: Equatable {
         } catch {
             guard epoch == generation else { return }
             c.runtimeID = nil; c.generating = false; c.uncertain = false; c.approvals = []; c.clarifyRequests = []
-            c.readOnlyReason = "历史暂无法恢复，当前为只读：\(error.localizedDescription)"
+            c.readOnlyState = .historyUnavailable(error.localizedDescription)
             if c.messages.isEmpty, let history { c.messages = history }
             if let historyError { c.error = historyError }
         }
@@ -672,11 +705,11 @@ struct ProfileStatusBadges: Equatable {
         let epoch = generation
         c.queryingStatus = true; c.statusQueryResult = nil
         defer { c.queryingStatus = false; pruneConversationCache() }
-        c.readOnlyReason = nil
+        c.readOnlyState = nil
         await resume(c, client: client, epoch: epoch)
         guard epoch == generation else { return }
         if c.uncertain {
-            c.statusQueryResult = "已查询，仍无法确认。" + (c.error ?? "请稍后重试或检查服务端历史。")
+            c.statusQueryResult = L10n.tr("已查询，仍无法确认。", "Checked, still unable to confirm.") + (c.error ?? L10n.tr("请稍后重试或检查服务端历史。", "Please try again later or check server history."))
         }
     }
     func recoverUnconfirmedMessage() {
@@ -734,7 +767,7 @@ struct ProfileStatusBadges: Equatable {
                 let snapshot = try await client.execute(.createSession(profile: profile))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
-                guard !id.isEmpty else { throw ClientError(message: "服务未返回持久会话 ID，请升级 Hermes") }
+                guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
                 let key = ConversationKey(service: service, profile: profile, storedID: id)
                 c = Conversation(key: key); c.snapshot(snapshot); conversations[key] = c; touchConversation(key); bind(c)
                 sessions[profile, default: []].insert(SessionSummary(id: id, title: String(messageText.prefix(40))), at: 0)
@@ -758,7 +791,7 @@ struct ProfileStatusBadges: Equatable {
                 moveAttachments(from: sourceContext, to: attachmentContext)
             }
             if !attachments.isEmpty { uploadingAttachments.insert(attachmentContext) }
-            guard let runtime = c.runtimeID, !runtime.isEmpty else { throw ClientError(message: "会话未恢复，请重连后再发送") }
+            guard let runtime = c.runtimeID, !runtime.isEmpty else { throw ClientError(message: L10n.tr("会话未恢复，请重连后再发送", "Session is not restored yet. Please reconnect before sending.")) }
             var promptParts = messageText.isEmpty ? [] : [messageText]
             for attachment in attachments {
                 let response: JSON
@@ -768,7 +801,7 @@ struct ProfileStatusBadges: Equatable {
                     // A transport failure may have staged an image without returning its path.
                     if attachment.isImage && (error as? ClientError)?.rpcCode == nil && epoch == generation {
                         c.uncertain = true
-                        c.error = "附件上传结果未知，请重新查询会话状态后再发送。"
+                        c.error = L10n.tr("附件上传结果未知，请重新查询会话状态后再发送。", "Attachment upload outcome unknown. Please check session status before sending.")
                     }
                     throw error
                 }
@@ -777,22 +810,22 @@ struct ProfileStatusBadges: Equatable {
                     attachedImagePaths.append(response["path"].string)
                 }
                 guard epoch == generation else { throw CancellationError() }
-                guard response["attached"].bool else { throw ClientError(message: "服务未确认附件上传：\(attachment.name)") }
+                guard response["attached"].bool else { throw ClientError(message: L10n.tr("服务未确认附件上传：\(attachment.name)", "Server did not confirm attachment upload: \(attachment.name)")) }
                 if attachment.isImage {
                     guard !response["path"].string.isEmpty else {
                         c.uncertain = true
-                        throw ClientError(message: "服务未返回图片附件路径，请重新查询会话状态")
+                        throw ClientError(message: L10n.tr("服务未返回图片附件路径，请重新查询会话状态", "Server did not return an image attachment path. Please check session status."))
                     }
                     let mime = response["mime"].string
                     if !mime.isEmpty {
                         guard ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime) else {
-                            throw ClientError(message: "服务返回不支持的图片类型：\(mime)")
+                            throw ClientError(message: L10n.tr("服务返回不支持的图片类型：\(mime)", "Server returned an unsupported image type: \(mime)"))
                         }
                         imageInputs.append(.init(path: response["path"].string, mimeType: mime))
                     }
                     promptParts.append("[User attached image: \(attachment.name)]")
                 } else {
-                    guard !response["ref_text"].string.isEmpty else { throw ClientError(message: "服务未返回文件引用：\(attachment.name)") }
+                    guard !response["ref_text"].string.isEmpty else { throw ClientError(message: L10n.tr("服务未返回文件引用：\(attachment.name)", "Server did not return a file reference: \(attachment.name)")) }
                     promptParts.append(response["ref_text"].string)
                 }
             }
@@ -821,7 +854,7 @@ struct ProfileStatusBadges: Equatable {
                 if draft == originalDraft { draft = "" } else { persistDraft() }
             }
             do { _ = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: prompt, images: imageInputs)) }
-            catch { guard epoch == generation else { return }; c.uncertain = true; c.error = "发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。" }
+            catch { guard epoch == generation else { return }; c.uncertain = true; c.error = L10n.tr("发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。", "Send outcome unknown: \(error.localizedDescription). Please check status; it will not resend automatically.") }
         } catch {
             // Roll back staged images if no prompt was attempted. Files are inert until referenced.
             if !submitted, let c = attachmentConversation, !attachedImagePaths.isEmpty {
@@ -831,13 +864,13 @@ struct ProfileStatusBadges: Equatable {
                         catch {
                             if epoch == generation {
                                 c.uncertain = true
-                                c.error = "图片附件清理结果未知，请重新查询会话状态。"
+                                c.error = L10n.tr("图片附件清理结果未知，请重新查询会话状态。", "Image attachment cleanup outcome unknown. Please check session status.")
                             }
                         }
                     }
                 } else if epoch == generation {
                     c.uncertain = true
-                    c.error = "连接已中断，图片附件清理结果未知，请重新查询会话状态。"
+                    c.error = L10n.tr("连接已中断，图片附件清理结果未知，请重新查询会话状态。", "Connection interrupted; image attachment cleanup outcome unknown. Please check session status.")
                 }
             }
             guard epoch == generation else { return }
@@ -859,7 +892,7 @@ struct ProfileStatusBadges: Equatable {
         let messageID = c.appendFollowUp(text, splitReply: false)
         draft = ""
         do {
-            var status = ""
+            var status: DeliveryStatus?
             var preserveReply = true
             if !queue {
                 do {
@@ -867,23 +900,23 @@ struct ProfileStatusBadges: Equatable {
                     guard epoch == generation else { return }
                     flushFrames()
                     switch result["status"].string {
-                    case "queued": status = "已提交补充，等待执行边界"
+                    case "queued": status = .steerSubmitted
                     case "rejected": break
-                    default: throw ClientError(message: "服务返回了未知提交状态")
+                    default: throw ClientError(message: L10n.tr("服务返回了未知提交状态", "Server returned an unknown submission status"))
                     }
                 } catch let error as ClientError where error.rpcCode == -32601 || error.rpcCode == 4010 {
                     // A definite refusal permits queueing a separate turn.
                 }
             }
             guard epoch == generation else { return }
-            if status.isEmpty {
+            if status == nil {
                 let result = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: text, queued: true))
                 guard epoch == generation else { return }
                 flushFrames()
                 switch result["status"].string {
-                case "queued": status = "已排队，等待下一轮"
-                case "streaming": status = "已提交下一轮"
-                default: throw ClientError(message: "服务返回了未知排队状态")
+                case "queued": status = .queuedNextTurn
+                case "streaming": status = .submittedNextTurn
+                default: throw ClientError(message: L10n.tr("服务返回了未知排队状态", "Server returned an unknown queue status"))
                 }
                 preserveReply = result["status"].string == "queued"
                 c.moveFollowUpToEnd(messageID)
@@ -894,17 +927,17 @@ struct ProfileStatusBadges: Equatable {
             guard epoch == generation else { return }
             if let failure = error as? ClientError, failure.rpcCode != nil {
                 flushFrames()
-                c.setDelivery(messageID, "提交失败", preserveReply: true)
-                c.error = "补充消息未提交：\(failure.localizedDescription)"
+                c.setDelivery(messageID, .failed, preserveReply: true)
+                c.error = L10n.tr("补充消息未提交：\(failure.localizedDescription)", "Follow-up not submitted: \(failure.localizedDescription)")
                 let key = LocalState.draftKey(profile: profile, session: c.key.storedID)
                 if (local.state(service).drafts[key] ?? "").isEmpty {
                     local.update(service) { $0.drafts[key] = originalDraft }
                     if navigation == origin && current === c && draft.isEmpty { draft = originalDraft }
                 }
             } else {
-                c.setDelivery(messageID, "提交结果未知")
+                c.setDelivery(messageID, .unknown)
                 c.uncertain = true
-                c.error = "补充消息发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。"
+                c.error = L10n.tr("补充消息发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。", "Follow-up send outcome unknown: \(error.localizedDescription). Please check status; it will not resend automatically.")
             }
         }
     }
@@ -928,7 +961,7 @@ struct ProfileStatusBadges: Equatable {
                 let result = try await client.execute(.approve(runtimeID: runtime, requestID: requestID, choice: choice))
                 guard epoch == generation else { return }
                 guard result["resolved"].number > 0 || result["resolved"] == .bool(true) else {
-                    throw ClientError(message: "服务端未确认此审批，请查询会话状态后重试")
+                    throw ClientError(message: L10n.tr("服务端未确认此审批，请查询会话状态后重试", "Server did not confirm this approval. Please check session status and try again."))
                 }
             } else {
                 try await client.respond(id: approval.id, result: .object(["choice": .string(choice)]))
@@ -937,7 +970,7 @@ struct ProfileStatusBadges: Equatable {
             c.approvals.removeAll { $0.id == approval.id }
         } catch {
             guard epoch == generation else { return }
-            c.approvalErrors[approval.id] = "审批提交失败：\(error.localizedDescription)"
+            c.approvalErrors[approval.id] = L10n.tr("审批提交失败：\(error.localizedDescription)", "Failed to submit approval: \(error.localizedDescription)")
         }
     }
     /// Stage a picked choice for one question. Multi-select questions accumulate; single-select
@@ -976,7 +1009,7 @@ struct ProfileStatusBadges: Equatable {
               !c.submittingClarify.contains(request.id) else { return }
         guard let index = c.clarifyRequests.firstIndex(where: { $0.id == request.id }) else { return }
         guard c.clarifyRequests[index].isComplete else {
-            c.clarifyErrors[request.id] = "还有问题没有回答"
+            c.clarifyErrors[request.id] = L10n.tr("还有问题没有回答", "Some questions are still unanswered")
             return
         }
         let epoch = generation
@@ -991,7 +1024,7 @@ struct ProfileStatusBadges: Equatable {
             c.clarifyErrors.removeValue(forKey: request.id)
         } catch {
             guard epoch == generation else { return }
-            c.clarifyErrors[request.id] = "澄清回答提交失败：\(error.localizedDescription)"
+            c.clarifyErrors[request.id] = L10n.tr("澄清回答提交失败：\(error.localizedDescription)", "Failed to submit clarification answers: \(error.localizedDescription)")
         }
     }
     /// Decline every open question: the tool reports them as skipped and the turn continues.
@@ -1011,7 +1044,7 @@ struct ProfileStatusBadges: Equatable {
             c.clarifyRequests.removeAll { $0.id == request.id }
         } catch {
             guard epoch == generation else { return }
-            c.clarifyErrors[request.id] = "无法取消澄清请求：\(error.localizedDescription)"
+            c.clarifyErrors[request.id] = L10n.tr("无法取消澄清请求：\(error.localizedDescription)", "Could not cancel clarification request: \(error.localizedDescription)")
         }
     }
     func rename(_ row: SessionSummary, to title: String, profile owner: String? = nil, service expectedService: String? = nil) async {
@@ -1063,7 +1096,9 @@ struct ProfileStatusBadges: Equatable {
             await loadSessions(profile: profile, query: selectedProfile == profile ? search : "")
         } catch {
             guard epoch == generation else { return }
-            self.error = "\(archive ? "归档" : "删除")会话失败：\(error.localizedDescription)"
+            self.error = archive
+                ? L10n.tr("归档会话失败：\(error.localizedDescription)", "Failed to archive session: \(error.localizedDescription)")
+                : L10n.tr("删除会话失败：\(error.localizedDescription)", "Failed to delete session: \(error.localizedDescription)")
         }
     }
     private func route(_ frame: JSON) {
@@ -1103,7 +1138,7 @@ struct ProfileStatusBadges: Equatable {
         } else if !frame["id"].string.isEmpty {
             let requestID = frame["id"].string; let client = client
             Task { try? await client?.respond(id: requestID) }
-            c.error = "此客户端尚不支持服务请求：\(frame["method"].string)"
+            c.error = L10n.tr("此客户端尚不支持服务请求：\(frame["method"].string)", "This client does not yet support server request: \(frame["method"].string)")
         }
     }
     func notifyPendingApprovals(in conversation: Conversation) {

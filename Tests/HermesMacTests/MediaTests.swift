@@ -177,7 +177,7 @@ private actor ConcurrentImageFetches {
 
         MediaHTTPProtocol.configure(body: try JSONEncoder().encode(JSON.object(["dataUrl": .string("https://example.test/a.crt")])))
         do { _ = try await client.fileData(for: attachment); XCTFail("Expected payload rejection") }
-        catch let error as ClientError { XCTAssertTrue(error.message.contains("文件")) }
+        catch let error as ClientError { XCTAssertTrue(error.message.localizedCaseInsensitiveContains(L10n.tr("文件", "file"))) }
 
         MediaHTTPProtocol.configure(status: 413, body: Data("{\"detail\":\"File too large\"}".utf8))
         do { _ = try await client.fileData(for: attachment); XCTFail("Expected HTTP error") }

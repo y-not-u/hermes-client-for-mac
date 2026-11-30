@@ -41,7 +41,7 @@ import Observation
                     guard let self else { return }
                     _ = try await self.request(client, "display.lease.release", ["profile": .string(key.profile), "viewer_id": .string(id)])
                 }
-                catch { self?.notice = "\(key.profile) 的交还结果未知，请切回该电脑查询控制权" }
+                catch { self?.notice = L10n.tr("\(key.profile) 的交还结果未知，请切回该电脑查询控制权", "Hand-back result for \(key.profile) is unknown. Switch back to that computer to check control status.") }
             }
         }
         invalidateViewer()
@@ -54,7 +54,7 @@ import Observation
         connected = false; epoch = UUID(); statusRevision = UUID(); busy = false
         invalidateViewer()
         // Viewer identity is scoped to the RPC transport, so it cannot be reused after RPC reconnect.
-        viewerID = ""; error = isOpen ? "连接已断开，等待 Hermes 重连" : nil
+        viewerID = ""; error = isOpen ? L10n.tr("连接已断开，等待 Hermes 重连", "Disconnected, waiting for Hermes to reconnect") : nil
     }
     func open() async {
         isOpen = true
@@ -72,7 +72,7 @@ import Observation
         epoch = UUID(); statusRevision = UUID(); busy = false; viewer = nil; viewerConnected = false
         if owned, let oldClient, let oldKey {
             do { _ = try await request(oldClient, "display.lease.release", ["profile": .string(oldKey.profile), "viewer_id": .string(oldID)]) }
-            catch { self.notice = "\(oldKey.profile) 的交还结果未知，请重新打开该电脑查询控制权" }
+            catch { self.notice = L10n.tr("\(oldKey.profile) 的交还结果未知，请重新打开该电脑查询控制权", "Hand-back result for \(oldKey.profile) is unknown. Reopen that computer to check control status.") }
         }
     }
     func refresh() async {
@@ -90,7 +90,7 @@ import Observation
     func start() async { await mutate("display.start", attachAfter: true) }
     func stop() async {
         if humanHasControl {
-            guard hasControl else { error = "另一位用户正在控制电脑，请先由持有人交还控制权"; return }
+            guard hasControl else { error = L10n.tr("另一位用户正在控制电脑，请先由持有人交还控制权", "Another user is controlling the computer. The current holder must hand back control first."); return }
             await handBack()
             guard !humanHasControl else { return }
         }
@@ -98,8 +98,8 @@ import Observation
         if status?.running == false { invalidateViewer() }
     }
     func takeOver() async {
-        guard viewer != nil, !viewerID.isEmpty else { error = "请先连接桌面再接管"; return }
-        await mutate("display.lease.acquire", extra: ["viewer_id": .string(viewerID), "reason": .string("Hermes Mac 接管")], leaseOnly: true)
+        guard viewer != nil, !viewerID.isEmpty else { error = L10n.tr("请先连接桌面再接管", "Connect to the desktop before taking over"); return }
+        await mutate("display.lease.acquire", extra: ["viewer_id": .string(viewerID), "reason": .string(L10n.tr("Hermes Mac 接管", "Hermes Mac Take Over"))], leaseOnly: true)
     }
     func handBack() async {
         guard hasControl, !viewerID.isEmpty else { return }
@@ -115,20 +115,20 @@ import Observation
             guard origin == epoch else {
                 if method == "display.lease.acquire", BotScreenLease(result["lease"]).heldBy(params["viewer_id"]!.string) {
                     do { _ = try await request(client, "display.lease.release", ["profile": .string(key.profile), "viewer_id": params["viewer_id"]!]) }
-                    catch { self.notice = "\(key.profile) 的迟到接管已生效，交还结果未知，请切回查询" }
+                    catch { self.notice = L10n.tr("\(key.profile) 的迟到接管已生效，交还结果未知，请切回查询", "Late take-over for \(key.profile) took effect, and the hand-back result is unknown. Switch back to check.") }
                 }
                 return
             }
             if leaseOnly {
                 guard ["agent", "human"].contains(result["lease"]["holder"].string) else {
-                    throw ClientError(message: "服务未返回有效控制权，请查询桌面状态")
+                    throw ClientError(message: L10n.tr("服务未返回有效控制权，请查询桌面状态", "Server did not return a valid desktop lease. Check desktop status."))
                 }
                 applyLease(BotScreenLease(result["lease"]))
             } else { try apply(result) }
             if attachAfter, isOpen { await reconnectViewer() }
         } catch {
             guard origin == epoch else {
-                if method == "display.lease.acquire" { self.notice = "\(key.profile) 的接管结果未知，请切回该电脑查询控制权" }
+                if method == "display.lease.acquire" { self.notice = L10n.tr("\(key.profile) 的接管结果未知，请切回该电脑查询控制权", "Take-over result for \(key.profile) is unknown. Switch back to that computer to check control status.") }
                 return
             }; fail(error)
             // Mutations are never retried: their result may be unknown. Read the authoritative state.
@@ -183,7 +183,7 @@ import Observation
         guard !json["profile_key"].string.isEmpty,
               case .bool = json["supported"], case .bool = json["installed"], case .bool = json["running"],
               ["agent", "human"].contains(json["lease"]["holder"].string) else {
-            throw ClientError(message: "服务返回了无效桌面状态，请检查 Hermes 版本")
+            throw ClientError(message: L10n.tr("服务返回了无效桌面状态，请检查 Hermes 版本", "Server returned an invalid desktop status. Check your Hermes version."))
         }
         var next = BotScreenStatus(json)
         // A status request can race a newer global lease transition.
@@ -197,7 +197,7 @@ import Observation
     }
     private func fail(_ failure: Error) {
         if let failure = failure as? ClientError, failure.rpcCode == -32601 {
-            unsupported = true; error = "此 Hermes 服务尚不支持 Bot Screen，请升级服务端"; invalidateViewer()
+            unsupported = true; error = L10n.tr("此 Hermes 服务尚不支持 Bot Screen，请升级服务端", "This Hermes server does not support Bot Screen yet. Please upgrade the server."); invalidateViewer()
         } else { error = failure.localizedDescription }
     }
     private func invalidateViewer() {

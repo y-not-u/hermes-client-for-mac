@@ -15,7 +15,7 @@ struct ChatView: View {
            let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected }) {
             return match.title
         }
-        return store.selectedProfile.isEmpty ? "Hermes" : "新会话"
+        return store.selectedProfile.isEmpty ? "Hermes" : L10n.tr("新会话", "New Session")
     }
 
     var body: some View {
@@ -36,7 +36,7 @@ struct ChatView: View {
                     }
                 }
                 .contextMenu {
-                    Button("设置图标…") { openIconPicker() }
+                    Button(L10n.tr("设置图标…", "Set Icon…")) { openIconPicker() }
                         .disabled(store.selectedProfile.isEmpty)
                 }
 
@@ -53,7 +53,7 @@ struct ChatView: View {
                     .background(Color.secondary.opacity(0.08), in: Capsule())
 
                 if let c = store.current, c.generating {
-                    Text("· 正在生成")
+                    Text(L10n.tr("· 正在生成", "· Generating"))
                         .lineLimit(1)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -63,11 +63,11 @@ struct ChatView: View {
 
                 if let onOpenComputer, !store.botScreen.isOpen {
                     Button(action: onOpenComputer) {
-                        Label("打开电脑", systemImage: "desktopcomputer")
+                        Label(L10n.tr("打开电脑", "Open Computer"), systemImage: "desktopcomputer")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("查看当前角色的 Linux 桌面")
+                    .help(L10n.tr("查看当前角色的 Linux 桌面", "View the Linux desktop for the current profile"))
                     .accessibilityIdentifier("botScreen.open")
                 }
             }
@@ -145,10 +145,10 @@ struct ChatView: View {
                     cornerRadius: 15
                 )
 
-                Text(store.selectedProfile.isEmpty ? "连接你的 Hermes 服务" : "与 \(store.profileTitle) 开始对话")
+                Text(store.selectedProfile.isEmpty ? L10n.tr("连接你的 Hermes 服务", "Connect Your Hermes Server") : L10n.tr("与 \(store.profileTitle) 开始对话", "Chat with \(store.profileTitle)"))
                     .font(.system(size: 20, weight: .bold))
 
-                Text(store.selectedProfile.isEmpty ? "在设置中填写服务地址与认证信息以开启体验" : "配置和记忆由服务端 profile 统一管理 · 随时发起提问或运行任务")
+                Text(store.selectedProfile.isEmpty ? L10n.tr("在设置中填写服务地址与认证信息以开启体验", "Enter the server address and credentials in Settings to get started") : L10n.tr("配置和记忆由服务端角色统一管理 · 随时发起提问或运行任务", "Settings and memory are managed by the server-side profile · Ask a question or run a task anytime"))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -158,7 +158,7 @@ struct ChatView: View {
                     SettingsLink {
                         HStack(spacing: 6) {
                             Image(systemName: "link")
-                            Text("打开连接设置")
+                            Text(L10n.tr("打开连接设置", "Open Connection Settings"))
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -169,7 +169,7 @@ struct ChatView: View {
 
             if store.connected && !store.selectedProfile.isEmpty {
                 VStack(spacing: 8) {
-                    Text("快捷指令建议")
+                    Text(L10n.tr("快捷指令建议", "Quick Commands"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
 
@@ -177,7 +177,7 @@ struct ChatView: View {
                         SuggestionCard(
                             icon: "bubble.left.and.exclamationmark.bubble.right",
                             title: "/status",
-                            subtitle: "查看当前会话状态"
+                            subtitle: L10n.tr("查看当前会话状态", "Check current session status")
                         ) {
                             store.draft = "/status"
                             store.submitDraft()
@@ -186,7 +186,7 @@ struct ChatView: View {
                         SuggestionCard(
                             icon: "cpu",
                             title: "/model",
-                            subtitle: "查看当前可用模型"
+                            subtitle: L10n.tr("查看当前可用模型", "View available models")
                         ) {
                             store.draft = "/model"
                             store.submitDraft()
@@ -198,7 +198,7 @@ struct ChatView: View {
                         SuggestionCard(
                             icon: "person.crop.circle",
                             title: "/profile",
-                            subtitle: "查看当前角色配置"
+                            subtitle: L10n.tr("查看当前角色配置", "View current profile settings")
                         ) {
                             store.draft = "/profile"
                             store.submitDraft()
@@ -206,10 +206,10 @@ struct ChatView: View {
 
                         SuggestionCard(
                             icon: "network",
-                            title: "网关状态",
-                            subtitle: "查看服务连接信息"
+                            title: L10n.tr("网关状态", "Gateway Status"),
+                            subtitle: L10n.tr("查看服务连接信息", "View server connection info")
                         ) {
-                            store.draft = "如何查看当前 hermes 的连接信息"
+                            store.draft = L10n.tr("如何查看当前 hermes 的连接信息", "How do I check the current Hermes connection info?")
                             store.submitDraft()
                         }
                     }
@@ -241,7 +241,7 @@ struct ChatView: View {
 
                     Spacer()
 
-                    Button(c.queryingStatus ? "恢复中…" : "重试恢复") {
+                    Button(c.queryingStatus ? L10n.tr("恢复中…", "Resuming…") : L10n.tr("重试恢复", "Retry Resume")) {
                         Task { await store.retryResume() }
                     }
                     .buttonStyle(.borderedProminent)
@@ -263,7 +263,7 @@ struct ChatView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.orange)
 
-                    Text(c.queryingStatus ? "正在查询服务端状态…" : (c.statusQueryResult ?? c.error ?? "状态待确认，请查询服务端后再发送。"))
+                    Text(c.queryingStatus ? L10n.tr("正在查询服务端状态…", "Checking server status…") : (c.statusQueryResult ?? c.error ?? L10n.tr("状态待确认，请查询服务端后再发送。", "Status unconfirmed. Check server status before sending.")))
                         .font(.system(size: 12))
                         .textSelection(.enabled)
 
@@ -275,7 +275,7 @@ struct ChatView: View {
                     }
 
                     if c.recoverableMessageID != nil {
-                        Button("取回到输入框") {
+                        Button(L10n.tr("取回到输入框", "Restore to Input")) {
                             store.recoverUnconfirmedMessage()
                         }
                         .buttonStyle(.borderedProminent)
@@ -283,7 +283,7 @@ struct ChatView: View {
                         .disabled(!store.connected || c.loading || c.queryingStatus)
                     }
 
-                    Button(c.queryingStatus ? "查询中…" : "查询状态") {
+                    Button(c.queryingStatus ? L10n.tr("查询中…", "Checking…") : L10n.tr("查询状态", "Check Status")) {
                         Task { await store.retryResume() }
                     }
                     .buttonStyle(.bordered)
@@ -308,7 +308,7 @@ struct ChatView: View {
                         if c.hasOlder {
                             HStack {
                                 Spacer()
-                                Button("加载更早消息") {
+                                Button(L10n.tr("加载更早消息", "Load Earlier Messages")) {
                                     Task { await store.loadOlder(c) }
                                 }
                                 .buttonStyle(.bordered)
@@ -372,7 +372,7 @@ struct ChatView: View {
                                         Text(store.profileTitle)
                                             .font(.system(size: 13, weight: .semibold))
 
-                                        Text("AI 助手")
+                                        Text(L10n.tr("AI 助手", "AI Assistant"))
                                             .font(.system(size: 9.5, weight: .medium))
                                             .foregroundStyle(.secondary)
                                             .padding(.horizontal, 5)
@@ -383,7 +383,7 @@ struct ChatView: View {
                                     HStack(spacing: 6) {
                                         ProgressView()
                                             .controlSize(.mini)
-                                        Text("正在生成回复…")
+                                        Text(L10n.tr("正在生成回复…", "Generating reply…"))
                                             .font(.system(size: 12))
                                             .foregroundStyle(.secondary)
                                     }
@@ -432,8 +432,8 @@ struct ChatView: View {
                                 .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("滚动到底部")
-                        .help("滚动到底部")
+                        .accessibilityLabel(L10n.tr("滚动到底部", "Scroll to bottom"))
+                        .help(L10n.tr("滚动到底部", "Scroll to bottom"))
                         .onHover { hovered in
                             guard hovered != isBottomButtonHovered else { return }
                             isBottomButtonHovered = hovered
@@ -594,6 +594,7 @@ private struct MessageRowView: View, Equatable {
     let conversation: ConversationKey
     let store: AppStore
     let previewImage: (RemoteImageFile, String) -> Void
+    var language: ResolvedLanguage = L10n.language
 
     @State private var isHovered = false
 
@@ -607,12 +608,13 @@ private struct MessageRowView: View, Equatable {
             && lhs.profileEmoji == rhs.profileEmoji
             && lhs.isRunning == rhs.isRunning
             && lhs.conversation == rhs.conversation
+            && lhs.language == rhs.language
             && toolsEqual(lhs.tools, rhs.tools)
     }
 
     var body: some View {
         if message.role == "tool" {
-            ToolCallGroup(tools: [ToolCall(id: message.id, name: "工具返回", details: message.text, complete: true)])
+            ToolCallGroup(tools: [ToolCall(id: message.id, name: L10n.tr("工具返回", "Tool Output"), details: message.text, complete: true)])
         } else if message.role == "user" {
             UserMessageRow(message: message)
         } else {
@@ -632,7 +634,7 @@ private struct MessageRowView: View, Equatable {
                         Text(profileTitle)
                             .font(.system(size: 13, weight: .semibold))
 
-                        Text("AI 助手")
+                        Text(L10n.tr("AI 助手", "AI Assistant"))
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
@@ -642,7 +644,7 @@ private struct MessageRowView: View, Equatable {
                         Spacer()
 
                         if !message.text.isEmpty {
-                            CopyButton(text: message.text, labelText: "复制回答")
+                            CopyButton(text: message.text, labelText: L10n.tr("复制回答", "Copy Reply"))
                                 .opacity(isHovered ? 1 : 0)
                                 .allowsHitTesting(isHovered)
                                 .accessibilityHidden(!isHovered)
@@ -684,12 +686,12 @@ private struct UserMessageRow: View {
             VStack(alignment: .trailing, spacing: 4) {
                 HStack(spacing: 6) {
                     if !text.isEmpty {
-                        CopyButton(text: text, labelText: "复制")
+                        CopyButton(text: text, labelText: L10n.tr("复制", "Copy"))
                             .opacity(isHovered ? 1 : 0)
                             .allowsHitTesting(isHovered)
                             .accessibilityHidden(!isHovered)
                     }
-                    Text("你")
+                    Text(L10n.tr("你", "You"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -714,6 +716,7 @@ private struct UserMessageRow: View {
 private struct UserMessageBubbleContent: View, Equatable {
     let text: String
     let attachments: [SentAttachment]
+    var language: ResolvedLanguage = L10n.language
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -744,12 +747,14 @@ private struct AssistantMessageContent: View, Equatable {
     let conversation: ConversationKey
     let store: AppStore
     let previewImage: (RemoteImageFile, String) -> Void
+    var language: ResolvedLanguage = L10n.language
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.messageID == rhs.messageID
             && lhs.text == rhs.text
             && lhs.isRunning == rhs.isRunning
             && lhs.conversation == rhs.conversation
+            && lhs.language == rhs.language
             && toolsEqual(lhs.tools, rhs.tools)
     }
 
@@ -783,7 +788,7 @@ private struct AssistantMessageContent: View, Equatable {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.mini)
-                        Text("正在生成回复…")
+                        Text(L10n.tr("正在生成回复…", "Generating reply…"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
@@ -798,21 +803,23 @@ private struct AssistantMessageContent: View, Equatable {
 
 private struct SentAttachmentView: View, Equatable {
     let attachment: SentAttachment
+    var language: ResolvedLanguage = L10n.language
     @State private var thumbnailImage: NSImage?
 
-    init(attachment: SentAttachment) {
+    init(attachment: SentAttachment, language: ResolvedLanguage = L10n.language) {
         self.attachment = attachment
+        self.language = language
         _thumbnailImage = State(initialValue: attachment.thumbnail.flatMap(NSImage.init(data:)))
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.attachment == rhs.attachment
+        lhs.attachment == rhs.attachment && lhs.language == rhs.language
     }
 
     private var kind: String {
-        if attachment.isImage { return "图片" }
+        if attachment.isImage { return L10n.tr("图片", "Image") }
         let fileExtension = (attachment.name as NSString).pathExtension
-        return fileExtension.isEmpty ? "文件" : fileExtension.uppercased()
+        return fileExtension.isEmpty ? L10n.tr("文件", "File") : fileExtension.uppercased()
     }
 
     var body: some View {
@@ -880,11 +887,11 @@ private struct ToolCallGroup: View {
                         Text(latest.name)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .lineLimit(1)
-                        Text(latest.complete ? "执行完成" : "执行中…")
+                        Text(latest.complete ? L10n.tr("执行完成", "Completed") : L10n.tr("执行中…", "Running…"))
                             .font(.system(size: 10))
                             .foregroundStyle(latest.complete ? Color.accentColor : Color.orange)
                         Spacer(minLength: 8)
-                        Text("\(tools.count) 次工具调用")
+                        Text(L10n.tr("\(tools.count) 次工具调用", tools.count == 1 ? "1 tool call" : "\(tools.count) tool calls"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
@@ -898,8 +905,8 @@ private struct ToolCallGroup: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isExpanded ? "收起工具调用列表" : "展开工具调用列表")
-                .accessibilityValue(isExpanded ? "已展开" : "已收起")
+                .help(isExpanded ? L10n.tr("收起工具调用列表", "Collapse tool calls") : L10n.tr("展开工具调用列表", "Expand tool calls"))
+                .accessibilityValue(isExpanded ? L10n.tr("已展开", "Expanded") : L10n.tr("已收起", "Collapsed"))
             }
 
             if isExpanded {
@@ -993,7 +1000,7 @@ struct ToolCallRow: View {
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(.primary)
 
-                    Text(isComplete ? "执行完成" : "执行中…")
+                    Text(isComplete ? L10n.tr("执行完成", "Completed") : L10n.tr("执行中…", "Running…"))
                         .font(.system(size: 10))
                         .foregroundStyle(isComplete ? Color.accentColor : Color.orange)
                         .padding(.horizontal, 5)
@@ -1013,8 +1020,8 @@ struct ToolCallRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(isExpanded ? "收起工具详情" : "展开工具详情")
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .help(isExpanded ? L10n.tr("收起工具详情", "Collapse tool details") : L10n.tr("展开工具详情", "Expand tool details"))
+            .accessibilityValue(isExpanded ? L10n.tr("已展开", "Expanded") : L10n.tr("已收起", "Collapsed"))
             .onHover { isHovered = $0 }
 
             if isExpanded {
@@ -1026,7 +1033,7 @@ struct ToolCallRow: View {
 
                     HStack {
                         Spacer()
-                        CopyButton(text: details, labelText: "复制日志", isDark: true)
+                        CopyButton(text: details, labelText: L10n.tr("复制日志", "Copy Log"), isDark: true)
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 4)
@@ -1035,7 +1042,7 @@ struct ToolCallRow: View {
                     log
                         .frame(height: log.viewportHeight)
                         .frame(maxWidth: .infinity)
-                        .accessibilityLabel("工具日志，可选择和滚动")
+                        .accessibilityLabel(L10n.tr("工具日志，可选择和滚动", "Tool log, selectable and scrollable"))
                         .background(Color(red: 0.12, green: 0.13, blue: 0.15))
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .padding(8)
@@ -1059,7 +1066,7 @@ struct ApprovalCard: View {
                     .font(.system(size: 16))
                     .foregroundStyle(.orange)
 
-                Text("等待你的安全审批")
+                Text(L10n.tr("等待你的安全审批", "Awaiting Security Approval"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.orange)
             }
@@ -1070,7 +1077,7 @@ struct ApprovalCard: View {
 
             if !approval.params["command"].string.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("待执行命令：")
+                    Text(L10n.tr("待执行命令：", "Command to run:"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -1095,7 +1102,7 @@ struct ApprovalCard: View {
             }
 
             HStack(spacing: 10) {
-                Button("拒绝", role: .destructive) {
+                Button(L10n.tr("拒绝", "Deny"), role: .destructive) {
                     answer("deny")
                 }
                 .buttonStyle(.bordered)
@@ -1105,11 +1112,11 @@ struct ApprovalCard: View {
 
                 if conversation.submittingApprovals.contains(approval.id) {
                     ProgressView().controlSize(.small)
-                    Text("正在提交…").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text(L10n.tr("正在提交…", "Submitting…")).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
 
                 if approval.params["choices"].array.contains(.string("session")) {
-                    Button("此会话允许") {
+                    Button(L10n.tr("此会话允许", "Allow for Session")) {
                         answer("session")
                     }
                     .buttonStyle(.bordered)
@@ -1117,7 +1124,7 @@ struct ApprovalCard: View {
                 }
 
                 if approval.params["choices"].array.contains(.string("once")) {
-                    Button("允许一次") {
+                    Button(L10n.tr("允许一次", "Allow Once")) {
                         answer("once")
                     }
                     .buttonStyle(.borderedProminent)

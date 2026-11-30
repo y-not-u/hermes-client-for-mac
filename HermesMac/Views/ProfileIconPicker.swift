@@ -11,13 +11,12 @@ struct ProfileIconPicker: View {
     let onApply: (String?) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var custom = ""
     @State private var query = ""
     @State private var category: String?
     @State private var groups: [EmojiGroup] = Self.allGroups
-    @FocusState private var customFocused: Bool
+    @FocusState private var searchFocused: Bool
 
-    private struct EmojiGroup: Identifiable, Equatable {
+    struct EmojiGroup: Identifiable, Equatable {
         var id: String { category }
         let category: String
         let emojis: [String]
@@ -38,30 +37,36 @@ struct ProfileIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("为「\(title)」选择图标")
+            Text(L10n.tr("为「\(title)」选择图标", "Choose Icon for “\(title)”"))
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
 
-            TextField("输入任意 emoji", text: $custom)
+            HStack(spacing: 4) {
+                TextField(
+                    L10n.tr("筛选（如：cat、star、rocket）", "Filter (e.g. cat, star, rocket)"),
+                    text: $query
+                )
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.small)
-                .focused($customFocused)
-                .onSubmit(applyCustom)
-                .onChange(of: custom) { _, value in
-                    // Keep a single grapheme so the badge never grows.
-                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.count > 1 || trimmed != value { custom = trimmed.isEmpty ? "" : String(trimmed.prefix(1)) }
-                }
+                .focused($searchFocused)
 
-            TextField("筛选（如：猫、star、rocket）", text: $query)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("清除筛选", "Clear filter"))
+                }
+            }
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 8) {
                     if isQueryEmpty {
                         VStack(alignment: .leading, spacing: 2) {
-                            sectionHeader("常用")
+                            sectionHeader(L10n.tr("常用", "Frequent"))
                             LazyVGrid(columns: columns, alignment: .leading, spacing: 2) {
                                 ForEach(Self.recent, id: \.self) { emoji in
                                     emojiButton(emoji)
@@ -74,7 +79,7 @@ struct ProfileIconPicker: View {
                     categoryBar
 
                     if groups.isEmpty {
-                        Text("没有匹配的 emoji，可直接在上方输入框粘贴任意 emoji")
+                        Text(L10n.tr("没有匹配的 emoji", "No matching emoji"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -87,7 +92,7 @@ struct ProfileIconPicker: View {
                                         emojiButton(emoji)
                                     }
                                 } header: {
-                                    sectionHeader(group.category)
+                                    sectionHeader(EmojiCatalog.localizedCategory(group.category))
                                         .padding(.top, group.id == groups.first?.id ? 0 : 6)
                                 }
                             }
@@ -101,19 +106,20 @@ struct ProfileIconPicker: View {
             Divider()
 
             HStack(spacing: 8) {
-                Button("使用默认") {
+                Button(L10n.tr("使用默认", "Use Default")) {
                     onApply(nil)
                     dismiss()
                 }
                 Spacer()
-                Button("应用输入") { applyCustom() }
-                    .disabled(custom.first(where: { $0.isEmojiGlyph }) == nil)
-                Button("取消") { dismiss() }
+                Button(L10n.tr("取消", "Cancel")) { dismiss() }
             }
             .controlSize(.small)
         }
         .padding(12)
         .frame(width: 288)
+        .onAppear {
+            searchFocused = true
+        }
         .onChange(of: query) { _, _ in
             refreshGroups()
         }
@@ -131,7 +137,7 @@ struct ProfileIconPicker: View {
                     Button {
                         category = (category == name) ? nil : name
                     } label: {
-                        Text(name)
+                        Text(EmojiCatalog.localizedCategory(name))
                             .font(.system(size: 11))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -175,7 +181,7 @@ struct ProfileIconPicker: View {
         groups = Self.filteredGroups(query: query, category: category)
     }
 
-    private static func filteredGroups(query: String, category: String?) -> [EmojiGroup] {
+    static func filteredGroups(query: String, category: String?) -> [EmojiGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
             guard let category else { return allGroups }
@@ -194,24 +200,6 @@ struct ProfileIconPicker: View {
         return order.compactMap { category in
             guard let emojis = buckets[category], !emojis.isEmpty else { return nil }
             return EmojiGroup(category: category, emojis: emojis)
-        }
-    }
-
-    private func applyCustom() {
-        guard let emoji = custom.first(where: { $0.isEmojiGlyph }) else { return }
-        custom = String(emoji)
-        onApply(String(emoji))
-        dismiss()
-    }
-}
-
-private extension Character {
-    /// ASCII digits and `#`/`*` also report `isEmoji`, so require a symbol or a
-    /// variation-selector presentation before accepting a character as an icon.
-    var isEmojiGlyph: Bool {
-        unicodeScalars.contains { scalar in
-            scalar.properties.isEmojiPresentation
-                || (scalar.properties.isEmoji && scalar.value > 0x2000)
         }
     }
 }

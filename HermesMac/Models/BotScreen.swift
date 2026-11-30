@@ -57,13 +57,13 @@ struct BotScreenViewerConnection: Equatable {
               var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
               ["http", "https"].contains(parts.scheme), parts.host != nil,
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {
-            throw ClientError(message: "服务返回了无效桌面票据或地址")
+            throw ClientError(message: L10n.tr("服务返回了无效桌面票据或地址", "Server returned an invalid desktop ticket or URL"))
         }
         parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         parts.path = parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         parts.path = (parts.path.isEmpty ? "" : "/" + parts.path) + "/api/display/ws"
         parts.queryItems = [URLQueryItem(name: "display_ticket", value: ticket)]
-        guard let url = parts.url else { throw ClientError(message: "无效桌面地址") }
+        guard let url = parts.url else { throw ClientError(message: L10n.tr("无效桌面地址", "Invalid desktop URL")) }
         return Self(id: UUID(), websocketURL: url)
     }
 }

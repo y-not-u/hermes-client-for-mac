@@ -21,7 +21,7 @@
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Hermes 需要连接你设置的局域网服务，以加载角色、会话及聊天。</string>
+	<string>Hermes connects to the local network server you configure to load profiles, sessions, and chats.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

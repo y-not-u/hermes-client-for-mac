@@ -118,7 +118,7 @@ struct ChatComputerSplit<Chat: View, Computer: View>: View {
                                 // Persist the divider position once the drag settles.
                                 LocalPrefs.setChatSplitFraction(fraction, in: defaults)
                             })
-                        .accessibilityLabel("调整聊天与电脑宽度")
+                        .accessibilityLabel(L10n.tr("调整聊天与电脑宽度", "Adjust chat and computer width"))
                         .accessibilityAdjustableAction { direction in
                             switch direction {
                             case .increment: fraction = min(1, fraction + 0.05)
@@ -181,6 +181,7 @@ struct ProfileRail: View {
             // Profiles list
             ScrollView(showsIndicators: false) {
                 let badges = store.profileStatusBadges()
+                let language = L10n.language
                 VStack(spacing: 12) {
                     ForEach(store.profiles) { profile in
                         let status = badges[profile.name]
@@ -191,6 +192,7 @@ struct ProfileRail: View {
                             hasApproval: status?.hasApproval ?? false,
                             isBusy: status?.isBusy ?? false,
                             hasUnread: status?.hasUnread ?? false,
+                            language: language,
                             onSelect: {
                                 Task { await store.selectProfile(profile.name) }
                             },
@@ -224,6 +226,7 @@ private struct ProfileRailItem: View, Equatable {
     let hasApproval: Bool
     let isBusy: Bool
     let hasUnread: Bool
+    let language: ResolvedLanguage
     let onSelect: () -> Void
     let onMove: (Int) -> Void
     let onSetIcon: (String?) -> Void
@@ -237,7 +240,8 @@ private struct ProfileRailItem: View, Equatable {
         lhs.isSelected == rhs.isSelected &&
         lhs.hasApproval == rhs.hasApproval &&
         lhs.isBusy == rhs.isBusy &&
-        lhs.hasUnread == rhs.hasUnread
+        lhs.hasUnread == rhs.hasUnread &&
+        lhs.language == rhs.language
     }
 
     var body: some View {
@@ -316,15 +320,20 @@ private struct ProfileRailItem: View, Equatable {
         .onHover { isHovered = $0 }
         .help(profile.displayName + (profile.description.isEmpty ? "" : " · " + profile.description))
         .accessibilityLabel(profile.displayName)
-        .accessibilityValue(hasApproval ? "待审批" : isBusy ? "生成中" : hasUnread ? "未读完成" : "")
+        .accessibilityValue(
+            hasApproval ? L10n.tr("待审批", "Awaiting Approval")
+                : isBusy ? L10n.tr("生成中", "Generating")
+                : hasUnread ? L10n.tr("未读完成", "Unread Reply")
+                : ""
+        )
         .contextMenu {
-            Button("设置图标…") { openIconPicker() }
+            Button(L10n.tr("设置图标…", "Set Icon…")) { openIconPicker() }
             if icon != nil {
-                Button("恢复默认图标") { onSetIcon(nil) }
+                Button(L10n.tr("恢复默认图标", "Reset to Default Icon")) { onSetIcon(nil) }
             }
             Divider()
-            Button("向上移动") { onMove(-1) }
-            Button("向下移动") { onMove(1) }
+            Button(L10n.tr("向上移动", "Move Up")) { onMove(-1) }
+            Button(L10n.tr("向下移动", "Move Down")) { onMove(1) }
         }
     }
 
@@ -355,7 +364,7 @@ private struct ProfileRailSettingsButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help("连接设置")
+        .help(L10n.tr("连接设置", "Connection Settings"))
     }
 }
 

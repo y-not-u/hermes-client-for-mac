@@ -1,11 +1,110 @@
 import Foundation
 import Observation
 
+enum ReadOnlyReason: Equatable {
+    case profileDeleted
+    case historyUnavailable(String)
+    case custom(String)
+
+    var localizedMessage: String {
+        switch self {
+        case .profileDeleted:
+            return L10n.tr("此角色已被删除", "This profile has been deleted")
+        case .historyUnavailable(let detail):
+            return L10n.tr(
+                "历史暂无法恢复，当前为只读：\(detail)",
+                "History is temporarily unavailable; read-only: \(detail)"
+            )
+        case .custom(let raw):
+            return raw
+        }
+    }
+}
+
+enum DeliveryStatus: Equatable {
+    case submitting
+    case steerSubmitted
+    case queuedNextTurn
+    case submittedNextTurn
+    case failed
+    case unknown
+    case recalledToComposer
+    case custom(String)
+
+    var localizedTitle: String {
+        switch self {
+        case .submitting:
+            return L10n.tr("正在提交…", "Submitting…")
+        case .steerSubmitted:
+            return L10n.tr("已提交补充，等待执行边界", "Guidance submitted, waiting for next step")
+        case .queuedNextTurn:
+            return L10n.tr("已排队，等待下一轮", "Queued for next turn")
+        case .submittedNextTurn:
+            return L10n.tr("已提交下一轮", "Submitted for next turn")
+        case .failed:
+            return L10n.tr("提交失败", "Submission failed")
+        case .unknown:
+            return L10n.tr("提交结果未知", "Submission outcome unknown")
+        case .recalledToComposer:
+            return L10n.tr("发送未确认 · 已取回到输入框", "Unconfirmed · Restored to composer")
+        case .custom(let raw):
+            return raw
+        }
+    }
+
+    init(rawStatus: String) {
+        switch rawStatus {
+        case "正在提交…", "Submitting…":
+            self = .submitting
+        case "已提交补充，等待执行边界", "Guidance submitted, waiting for next step":
+            self = .steerSubmitted
+        case "已排队，等待下一轮", "Queued for next turn":
+            self = .queuedNextTurn
+        case "已提交下一轮", "Submitted for next turn":
+            self = .submittedNextTurn
+        case "提交失败", "Submission failed":
+            self = .failed
+        case "提交结果未知", "Submission outcome unknown":
+            self = .unknown
+        case "发送未确认 · 已取回到输入框", "Unconfirmed · Restored to composer":
+            self = .recalledToComposer
+        default:
+            self = .custom(rawStatus)
+        }
+    }
+}
+
 @MainActor @Observable final class Conversation {
     let key: ConversationKey
     var runtimeID: String?
-    var messages: [Message] = [] {
+    private var storedMessages: [Message] = [] {
         didSet { entriesRevision &+= 1 }
+    }
+    private var deliveryStatuses: [String: DeliveryStatus] = [:] {
+        didSet { entriesRevision &+= 1 }
+    }
+    var messages: [Message] {
+        get {
+            let states = deliveryStatuses
+            guard !states.isEmpty else { return storedMessages }
+            return storedMessages.map { message in
+                guard let state = states[message.id] else { return message }
+                var copy = message
+                copy.deliveryStatus = state.localizedTitle
+                return copy
+            }
+        }
+        set {
+            storedMessages = newValue
+            for message in newValue {
+                if let raw = message.deliveryStatus, deliveryStatuses[message.id]?.localizedTitle != raw {
+                    deliveryStatuses[message.id] = DeliveryStatus(rawStatus: raw)
+                }
+            }
+        }
+        _modify {
+            yield &storedMessages
+        }
     }
     private(set) var lastSubmittedMessageID: String?
     var toolActivities: [ToolActivity] = [] {
@@ -13,17 +112,21 @@ import Observation
     }
     @ObservationIgnored private var entriesRevision: UInt64 = 1
     @ObservationIgnored private var cachedEntriesRevision: UInt64 = 0
+    @ObservationIgnored private var cachedEntriesLanguage: ResolvedLanguage?
     @ObservationIgnored private var cachedEntries: [ConversationEntry] = []
     var tools: [ToolCall] { toolActivities.flatMap(\.tools) }
     var toolCount: Int { toolActivities.reduce(0) { $0 + $1.tools.count } }
     var entries: [ConversationEntry] {
         // Read observed properties unconditionally so @Observable registers tracking
         // even on cache hits.
-        let currentMessages = messages
+        let _ = storedMessages
+        let _ = deliveryStatuses
         let currentToolActivities = toolActivities
-        if cachedEntriesRevision == entriesRevision {
+        let currentLanguage = L10n.language
+        if cachedEntriesRevision == entriesRevision && cachedEntriesLanguage == currentLanguage {
             return cachedEntries
         }
+        let currentMessages = messages
         // Index once instead of scanning every tool group for every message.
         // Unanchored groups lead the transcript; groups for unloaded history stay hidden.
         let activitiesByMessage = Dictionary(grouping: currentToolActivities, by: \.afterMessageID)
@@ -38,6 +141,7 @@ import Observation
         }
         cachedEntries = result
         cachedEntriesRevision = entriesRevision
+        cachedEntriesLanguage = currentLanguage
         return result
     }
     var approvals: [Approval] = []
@@ -52,7 +156,21 @@ import Observation
     var queryingStatus = false
     var statusQueryResult: String?
     private(set) var recoverableMessageID: String?
-    var readOnlyReason: String?
+    var readOnlyState: ReadOnlyReason?
+    var readOnlyReason: String? {
+        get { readOnlyState?.localizedMessage }
+        set {
+            guard let newValue else {
+                readOnlyState = nil
+                return
+            }
+            if newValue == "此角色已被删除" || newValue == "此 profile 已被删除" || newValue == "This profile has been deleted" {
+                readOnlyState = .profileDeleted
+            } else {
+                readOnlyState = .custom(newValue)
+            }
+        }
+    }
     var error: String?
     var unread = false
     var loading = false
@@ -86,7 +204,7 @@ import Observation
             : Message.visibleHistory(json["messages"].array))
         approvals = []; streamID = nil
         generating = json["running"].bool || json["inflight"]["streaming"].bool
-        uncertain = false; readOnlyReason = nil; recoverableMessageID = nil
+        uncertain = false; readOnlyState = nil; recoverableMessageID = nil
         let inflight = json["inflight"]
         let corrections = inflight["corrections"].array.map(\.string).filter { !$0.isEmpty }
         // Local optimistic corrections must follow the restored assistant checkpoint.
@@ -137,22 +255,33 @@ import Observation
             uncertain = true
             if !generating, history != nil {
                 recoverableMessageID = sent.id
-                error = "服务端当前未在生成，但历史中未找到上次消息。可取回到输入框，检查后手动发送。"
+                error = L10n.tr(
+                    "服务端当前未在生成，但历史中未找到上次消息。可取回到输入框，检查后手动发送。",
+                    "The server is not currently generating, and your last message wasn't found in history. You can restore it to the composer to review and resend."
+                )
             } else if generating {
-                error = "服务端仍在生成，上次消息尚未确认。请等待回复完成后再查询。"
+                error = L10n.tr(
+                    "服务端仍在生成，上次消息尚未确认。请等待回复完成后再查询。",
+                    "The server is still generating and your last message is unconfirmed. Please wait for the reply to finish before checking again."
+                )
             } else {
-                error = "未能读取服务端历史，暂时无法确认上次消息。请稍后重新查询。"
+                error = L10n.tr(
+                    "未能读取服务端历史，暂时无法确认上次消息。请稍后重新查询。",
+                    "Could not load server history to confirm your last message. Please check again later."
+                )
             }
         }
         restoreSentContent(from: previousMessages)
-        historyBacklog = Array(messages.dropLast(100)); messages = Array(messages.suffix(100))
+        historyBacklog = Array(storedMessages.dropLast(100)); storedMessages = Array(storedMessages.suffix(100))
+        let liveMessageIDs = Set(storedMessages.map(\.id)).union(historyBacklog.map(\.id))
+        deliveryStatuses = deliveryStatuses.filter { liveMessageIDs.contains($0.key) }
         // History responses can replace local UUIDs with server row IDs.
         // Keep locally observed tool groups attached to the same transcript message.
         for index in toolActivities.indices {
             guard let anchor = toolActivities[index].afterMessageID,
-                  !messages.contains(where: { $0.id == anchor }),
+                  !storedMessages.contains(where: { $0.id == anchor }),
                   let previous = previousMessages.first(where: { $0.id == anchor }),
-                  let restored = messages.last(where: { $0.role == previous.role && $0.text == previous.text }) else { continue }
+                  let restored = storedMessages.last(where: { $0.role == previous.role && $0.text == previous.text }) else { continue }
             toolActivities[index].afterMessageID = restored.id
         }
         if !generating { activityID = nil }
@@ -164,18 +293,18 @@ import Observation
         let byID = Dictionary(grouping: sent, by: \.id)
         let promptKey: (Message) -> String = { SentMessageContent.withoutImagePlaceholders($0.text) }
         let byText = Dictionary(grouping: previousUsers, by: promptKey)
-        let restoredByText = Dictionary(grouping: messages.filter { $0.role == "user" }, by: promptKey)
-        let restoredIDs = Set(messages.map(\.id))
-        for index in messages.indices where messages[index].role == "user" && messages[index].sentContent == nil {
-            let message = messages[index]
+        let restoredByText = Dictionary(grouping: storedMessages.filter { $0.role == "user" }, by: promptKey)
+        let restoredIDs = Set(storedMessages.map(\.id))
+        for index in storedMessages.indices where storedMessages[index].role == "user" && storedMessages[index].sentContent == nil {
+            let message = storedMessages[index]
             let prompt = promptKey(message)
             if let sameRow = byID[message.id]?.first(where: { promptKey($0) == prompt }) {
-                messages[index].sentContent = sameRow.sentContent
+                storedMessages[index].sentContent = sameRow.sentContent
             } else if let matches = byText[prompt], matches.count == 1,
                       restoredByText[prompt]?.count == 1, !restoredIDs.contains(matches[0].id) {
                 // The first history response replaces the optimistic ID. Identical prompts
                 // can carry different images, so ambiguous matches use the filename card.
-                messages[index].sentContent = matches[0].sentContent
+                storedMessages[index].sentContent = matches[0].sentContent
             }
         }
     }
@@ -183,15 +312,15 @@ import Observation
         commitPendingStream()
         guard uncertain, !generating, !loading, !queryingStatus,
               let id = recoverableMessageID,
-              let index = messages.firstIndex(where: { $0.id == id }) else { return nil }
-        messages[index].deliveryStatus = "发送未确认 · 已取回到输入框"
-        let text = messages[index].text
+              let index = storedMessages.firstIndex(where: { $0.id == id }) else { return nil }
+        deliveryStatuses[id] = .recalledToComposer
+        let text = storedMessages[index].text
         recoverableMessageID = nil; uncertain = false; error = nil; statusQueryResult = nil
         return text
     }
     func appendStream(_ text: String) {
-        if let streamID, let i = messages.firstIndex(where: { $0.id == streamID }) { messages[i].text += text }
-        else { let message = Message(role: "assistant", text: text); streamID = message.id; messages.append(message) }
+        if let streamID, let i = storedMessages.firstIndex(where: { $0.id == streamID }) { storedMessages[i].text += text }
+        else { let message = Message(role: "assistant", text: text); streamID = message.id; storedMessages.append(message) }
     }
     /// Receives one `message.delta`. The first delta of a burst is committed at once
     /// so a slow reply still paints immediately; deltas that follow within
@@ -227,7 +356,7 @@ import Observation
         streamID = nil; activityID = nil; error = nil; generating = true; unread = false
         var message = Message(role: "user", text: text)
         message.sentContent = sentContent
-        messages.append(message)
+        storedMessages.append(message)
         lastSubmittedMessageID = message.id
     }
     func appendFollowUp(_ text: String, splitReply: Bool) -> String {
@@ -235,24 +364,32 @@ import Observation
         let previous = (stream: streamID, activity: activityID)
         if splitReply { streamID = nil; activityID = nil }
         error = nil
-        var message = Message(role: "user", text: text)
+        let message = Message(role: "user", text: text)
         followUpStreams[message.id] = previous
-        message.deliveryStatus = "正在提交…"
-        messages.append(message)
+        deliveryStatuses[message.id] = .submitting
+        storedMessages.append(message)
         lastSubmittedMessageID = message.id
         return message.id
     }
-    func setDelivery(_ id: String, _ status: String, preserveReply: Bool = false) {
+    func setDelivery(_ id: String, _ status: DeliveryStatus?, preserveReply: Bool = false) {
         commitPendingStream()
         if let previous = followUpStreams.removeValue(forKey: id), preserveReply, generating, streamID == nil {
             streamID = previous.stream; activityID = previous.activity
         }
-        if let index = messages.firstIndex(where: { $0.id == id }) { messages[index].deliveryStatus = status }
+        guard storedMessages.contains(where: { $0.id == id }) else { return }
+        if let status {
+            deliveryStatuses[id] = status
+        } else {
+            deliveryStatuses.removeValue(forKey: id)
+        }
+    }
+    func setDelivery(_ id: String, _ status: String?, preserveReply: Bool = false) {
+        setDelivery(id, status.map(DeliveryStatus.init(rawStatus:)), preserveReply: preserveReply)
     }
     func moveFollowUpToEnd(_ id: String) {
         commitPendingStream()
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        let message = messages.remove(at: index); messages.append(message)
+        guard let index = storedMessages.firstIndex(where: { $0.id == id }) else { return }
+        let message = storedMessages.remove(at: index); storedMessages.append(message)
     }
     func apply(type: String, payload: JSON, visible: Bool) {
         // Flush at handled event boundaries so buffered text keeps its order.
@@ -271,9 +408,9 @@ import Observation
         case "message.complete":
             let text = payload["text"].string
             if !text.isEmpty && !payload["response_reused"].bool {
-                if let streamID, let i = messages.firstIndex(where: { $0.id == streamID }) { messages[i].text = text }
-                else if messages.last?.role != "assistant" || messages.last?.text != text {
-                    messages.append(Message(role: "assistant", text: text))
+                if let streamID, let i = storedMessages.firstIndex(where: { $0.id == streamID }) { storedMessages[i].text = text }
+                else if storedMessages.last?.role != "assistant" || storedMessages.last?.text != text {
+                    storedMessages.append(Message(role: "assistant", text: text))
                 }
             }
             streamID = nil; activityID = nil; generating = false; uncertain = false; unread = !visible
@@ -283,7 +420,7 @@ import Observation
             let id = payload["tool_id"].string
             if !toolActivities.contains(where: { $0.tools.contains(where: { $0.id == id }) }) {
                 if activityID == nil {
-                    let activity = ToolActivity(id: UUID().uuidString, afterMessageID: messages.last?.id, tools: [])
+                    let activity = ToolActivity(id: UUID().uuidString, afterMessageID: storedMessages.last?.id, tools: [])
                     activityID = activity.id
                     toolActivities.append(activity)
                 }

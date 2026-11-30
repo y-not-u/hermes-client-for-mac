@@ -148,14 +148,22 @@ public struct KeyCap: View {
 
 public struct CopyButton: View {
     public let text: String
-    public var labelText: String = "复制"
+    public var labelText: String?
     public var isDark: Bool = false
     @State private var copied = false
 
-    public init(text: String, labelText: String = "复制", isDark: Bool = false) {
+    public init(text: String, labelText: String? = nil, isDark: Bool = false) {
         self.text = text
         self.labelText = labelText
         self.isDark = isDark
+    }
+
+    private var idleLabel: String {
+        labelText ?? L10n.tr("复制", "Copy")
+    }
+
+    private var copiedLabel: String {
+        L10n.tr("已复制", "Copied")
     }
 
     public var body: some View {
@@ -174,9 +182,9 @@ public struct CopyButton: View {
                     .frame(width: 12)
                 // Reserve both labels so the copy confirmation cannot resize the row.
                 ZStack {
-                    Text(labelText).hidden().accessibilityHidden(true)
-                    Text("已复制").hidden().accessibilityHidden(true)
-                    Text(copied ? "已复制" : labelText)
+                    Text(idleLabel).hidden().accessibilityHidden(true)
+                    Text(copiedLabel).hidden().accessibilityHidden(true)
+                    Text(copied ? copiedLabel : idleLabel)
                 }
                 .font(.system(size: 11, weight: .medium))
             }
@@ -189,7 +197,7 @@ public struct CopyButton: View {
             )
         }
         .buttonStyle(.plain)
-        .help(copied ? "已复制到剪贴板" : "复制内容")
+        .help(copied ? L10n.tr("已复制到剪贴板", "Copied to clipboard") : L10n.tr("复制内容", "Copy"))
         .animation(.easeInOut(duration: 0.15), value: copied)
     }
 }

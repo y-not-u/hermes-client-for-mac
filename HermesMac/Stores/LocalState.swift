@@ -132,3 +132,9 @@ enum ChatTypography {
         base * size(value) / CGFloat(defaultSize)
     }
 }
+
+/// Shared, durable display preference for markdown code blocks.
+enum CodeBlockDisplay {
+    static let wrapKey = "codeBlockWrapLines"
+    static let defaultWrap = true
+}

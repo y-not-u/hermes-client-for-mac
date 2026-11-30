@@ -26,24 +26,24 @@ struct RemoteImageView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("点击查看大图")
-                .accessibilityLabel("查看图片：\(request.filename)")
+                .help(L10n.tr("点击查看大图", "Click to view full size"))
+                .accessibilityLabel(L10n.tr("查看图片：\(request.filename)", "View image: \(request.filename)"))
             } else {
                 HStack(alignment: .top, spacing: 10) {
                     if let failure {
                         Image(systemName: "photo.badge.exclamationmark")
                             .foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("图片加载失败").font(.system(size: 12, weight: .semibold))
+                            Text(L10n.tr("图片加载失败", "Failed to Load Image")).font(.system(size: 12, weight: .semibold))
                             Text(failure).font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
                             Text("MEDIA:" + request.path).font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.secondary).textSelection(.enabled)
-                            Button("重试") { self.failure = nil; attempt += 1 }
+                            Button(L10n.tr("重试", "Retry")) { self.failure = nil; attempt += 1 }
                                 .controlSize(.small)
                         }
                     } else {
                         ProgressView().controlSize(.small)
-                        Text("正在加载图片…").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(L10n.tr("正在加载图片…", "Loading image…")).font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                 }
@@ -58,9 +58,9 @@ struct RemoteImageView: View {
                 Spacer(minLength: 8)
                 if file != nil {
                     Button { showPreview() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                        .help("查看大图").accessibilityLabel("查看大图")
+                        .help(L10n.tr("查看大图", "View Full Size")).accessibilityLabel(L10n.tr("查看大图", "View Full Size"))
                     Button { exporting = true } label: { Image(systemName: "square.and.arrow.down") }
-                        .help("保存图片").accessibilityLabel("保存图片")
+                        .help(L10n.tr("保存图片", "Save Image")).accessibilityLabel(L10n.tr("保存图片", "Save Image"))
                 }
             }
             .buttonStyle(.borderless)
@@ -74,10 +74,10 @@ struct RemoteImageView: View {
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.18)))
         .contextMenu {
             if file != nil {
-                Button("查看大图") { showPreview() }
-                Button("保存图片…") { exporting = true }
+                Button(L10n.tr("查看大图", "View Full Size")) { showPreview() }
+                Button(L10n.tr("保存图片…", "Save Image…")) { exporting = true }
             }
-            Button("复制远程路径") {
+            Button(L10n.tr("复制远程路径", "Copy Remote Path")) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(request.path, forType: .string)
             }
@@ -95,7 +95,7 @@ struct RemoteImageView: View {
                         RemoteImageDecoder.cgImage(from: thumbnailData)
                     }.value
                     try Task.checkCancellation()
-                    guard let fallback else { throw ClientError(message: "无法显示图片预览") }
+                    guard let fallback else { throw ClientError(message: L10n.tr("无法显示图片预览", "Unable to display image preview")) }
                     cgImage = fallback
                 }
                 file = result
@@ -113,8 +113,8 @@ struct RemoteImageView: View {
                       defaultFilename: request.filename) { result in
             if case .failure(let error) = result { exportFailure = error.localizedDescription }
         }
-        .alert("图片保存失败", isPresented: Binding(get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
-            Button("好", role: .cancel) { exportFailure = nil }
+        .alert(L10n.tr("图片保存失败", "Failed to Save Image"), isPresented: Binding(get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
+            Button(L10n.tr("好", "OK"), role: .cancel) { exportFailure = nil }
         } message: { Text(exportFailure ?? "") }
     }
     private func showPreview() {
@@ -140,7 +140,7 @@ struct ImagePreviewView: View {
                 Text(filename).font(.headline).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Text("\(file.pixelWidth) × \(file.pixelHeight)").font(.caption).foregroundStyle(.secondary)
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(L10n.tr("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
             .padding(16)
             Divider()
@@ -157,8 +157,8 @@ struct ImagePreviewView: View {
                 } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
             HStack(spacing: 12) {
-                Button("适合窗口") { zoom = 1 }
-                Slider(value: $zoom, in: 1...5).frame(width: 200).accessibilityLabel("图片缩放")
+                Button(L10n.tr("适合窗口", "Fit to Window")) { zoom = 1 }
+                Slider(value: $zoom, in: 1...5).frame(width: 200).accessibilityLabel(L10n.tr("图片缩放", "Image zoom"))
                 Text("\(Int(zoom * 100))%").monospacedDigit().frame(width: 50)
                 Spacer()
             }

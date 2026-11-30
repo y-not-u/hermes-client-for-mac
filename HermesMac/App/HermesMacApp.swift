@@ -6,6 +6,7 @@ import OSLog
     @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var store: AppStore
+    @State private var languageStore = AppLanguageStore.shared
     @StateObject private var updater = AppUpdater.shared
     // SwiftUI may recreate the App value; the lock belongs to the process.
     private static let instanceLock: SingleInstanceLock = {
@@ -28,8 +29,11 @@ import OSLog
             return lock
         } catch {
             let alert = NSAlert()
-            alert.messageText = "无法启动 Hermes"
-            alert.informativeText = "无法取得应用实例锁：\(error.localizedDescription)"
+            alert.messageText = L10n.tr("无法启动 Hermes", "Unable to Launch Hermes")
+            alert.informativeText = L10n.tr(
+                "无法取得应用实例锁：\(error.localizedDescription)",
+                "Could not acquire application instance lock: \(error.localizedDescription)"
+            )
             alert.runModal()
             exit(1)
         }
@@ -60,6 +64,7 @@ import OSLog
     var body: some Scene {
         Window("Hermes", id: "main") {
             ContentView(store: store).tint(Color.accentColor).frame(minWidth: 800, minHeight: 540)
+                .environment(\.locale, languageStore.locale)
                 .onAppear { delegate.configure(store: store) }
                 .task { if !store.connected && !store.connecting { await store.connect() } }
                 .task {
@@ -71,14 +76,14 @@ import OSLog
         .defaultSize(width: 1120, height: 760)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("检查更新…") { updater.checkForUpdates() }
+                Button(L10n.tr("检查更新…", "Check for Updates…")) { updater.checkForUpdates() }
                     .disabled(!updater.canCheckForUpdates)
             }
             CommandGroup(replacing: .newItem) {
-                Button("新建会话") { store.newSession() }.keyboardShortcut("n")
+                Button(L10n.tr("新建会话", "New Session")) { store.newSession() }.keyboardShortcut("n")
             }
-            CommandMenu("显示") {
-                Button(store.botScreen.isOpen ? "关闭电脑" : "打开电脑") {
+            CommandMenu(L10n.tr("显示", "View")) {
+                Button(store.botScreen.isOpen ? L10n.tr("关闭电脑", "Close Computer") : L10n.tr("打开电脑", "Open Computer")) {
                     Task {
                         if store.botScreen.isOpen { await store.botScreen.close() }
                         else { await store.botScreen.open() }
@@ -86,23 +91,27 @@ import OSLog
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
                 Divider()
-                Button("放大字体") { fontSize = Double(ChatTypography.size(fontSize + 0.5)) }
+                Button(L10n.tr("放大字体", "Increase Font Size")) { fontSize = Double(ChatTypography.size(fontSize + 0.5)) }
                     .keyboardShortcut("+", modifiers: [.command])
                     .disabled(fontSize >= ChatTypography.range.upperBound)
-                Button("缩小字体") { fontSize = Double(ChatTypography.size(fontSize - 0.5)) }
+                Button(L10n.tr("缩小字体", "Decrease Font Size")) { fontSize = Double(ChatTypography.size(fontSize - 0.5)) }
                     .keyboardShortcut("-", modifiers: [.command])
                     .disabled(fontSize <= ChatTypography.range.lowerBound)
-                Button("恢复默认字号") { fontSize = ChatTypography.defaultSize }
+                Button(L10n.tr("恢复默认字号", "Reset Font Size")) { fontSize = ChatTypography.defaultSize }
                     .keyboardShortcut("0", modifiers: [.command])
             }
-            CommandMenu("角色") {
-                Button("下一个角色") { store.cycleProfile(1) }.keyboardShortcut("]", modifiers: [.command])
-                Button("上一个角色") { store.cycleProfile(-1) }.keyboardShortcut("[", modifiers: [.command])
+            CommandMenu(L10n.tr("角色", "Profile")) {
+                Button(L10n.tr("下一个角色", "Next Profile")) { store.cycleProfile(1) }.keyboardShortcut("]", modifiers: [.command])
+                Button(L10n.tr("上一个角色", "Previous Profile")) { store.cycleProfile(-1) }.keyboardShortcut("[", modifiers: [.command])
                 Divider()
-                Button("重新连接") { Task { await store.connect() } }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Button(L10n.tr("重新连接", "Reconnect")) { Task { await store.connect() } }.keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
-        Settings { SettingsView(store: store).tint(Color.accentColor) }
+        Settings {
+            SettingsView(store: store)
+                .tint(Color.accentColor)
+                .environment(\.locale, languageStore.locale)
+        }
     }
 }
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {

@@ -22,11 +22,11 @@ import OSLog
 
     init(address: String, credentials: Credentials? = nil, session: URLSession? = nil) throws {
         guard var parts = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), ["http", "https"].contains(parts.scheme?.lowercased() ?? ""), parts.host != nil, parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {
-            throw ClientError(message: "请输入完整的 http:// 或 https:// 服务地址")
+            throw ClientError(message: L10n.tr("请输入完整的 http:// 或 https:// 服务地址", "Enter a complete http:// or https:// server address"))
         }
         parts.path = parts.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if !parts.path.isEmpty { parts.path = "/" + parts.path }
-        guard let url = parts.url else { throw ClientError(message: "无效服务地址") }
+        guard let url = parts.url else { throw ClientError(message: L10n.tr("无效服务地址", "Invalid server address")) }
         baseURL = url; service = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         self.credentials = credentials ?? Credentials(); self.credentialsLoaded = credentials != nil
         let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 30
@@ -59,7 +59,7 @@ import OSLog
         try await Task.detached { try Keychain.save(value, service: account) }.value
     }
     func setNativeCredentials(_ json: JSON) async throws {
-        guard !json["access_token"].string.isEmpty, !json["refresh_token"].string.isEmpty else { throw ClientError(message: "服务未返回原生登录令牌，请升级 Hermes") }
+        guard !json["access_token"].string.isEmpty, !json["refresh_token"].string.isEmpty else { throw ClientError(message: L10n.tr("服务未返回原生登录令牌，请升级 Hermes", "Server did not return a native login token. Please upgrade Hermes.")) }
         credentials = Credentials(accessToken: json["access_token"].string, refreshToken: json["refresh_token"].string, provider: json["provider"].string, expiresAt: json["expires_at"].number)
         credentialsLoaded = true; try await saveCredentials()
     }
@@ -74,12 +74,15 @@ import OSLog
         }
         if let body { req.httpBody = try JSONEncoder().encode(body); req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw ClientError(message: "无效 HTTP 响应") }
+        guard let http = response as? HTTPURLResponse else { throw ClientError(message: L10n.tr("无效 HTTP 响应", "Invalid HTTP response")) }
         if http.statusCode == 401 && authenticated && retry && !credentials.refreshToken.isEmpty {
             try await refresh(); return try await rest(path, method: method, query: query, body: body, authenticated: authenticated, retry: false)
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw ClientError(message: http.statusCode == 401 ? "认证已失效，请在设置中重新登录" : "HTTP \(http.statusCode)：\(String(decoding: data.prefix(800), as: UTF8.self))", httpStatus: http.statusCode)
+            let bodyPreview = String(decoding: data.prefix(800), as: UTF8.self)
+            throw ClientError(message: http.statusCode == 401
+                ? L10n.tr("认证已失效，请在设置中重新登录", "Authentication expired. Sign in again in Settings.")
+                : L10n.tr("HTTP \(http.statusCode)：\(bodyPreview)", "HTTP \(http.statusCode): \(bodyPreview)"), httpStatus: http.statusCode)
         }
         return try await Self.decodeResponse(data)
     }
@@ -100,15 +103,15 @@ import OSLog
                   case .bool(let exists) = snapshot["exists"],
                   case .number(let revision) = snapshot["runtime_revision"],
                   revision.isFinite, revision >= 0, revision.rounded() == revision else {
-                throw ClientError(message: "会话版本快照无效，请检查 Hermes 后端版本")
+                throw ClientError(message: L10n.tr("会话版本快照无效，请检查 Hermes 后端版本", "Invalid session version snapshot. Check your Hermes server version."))
             }
             mutationLogger.info("Session snapshot read: exists=\(exists), revision=\(revision)")
-            guard exists else { throw ClientError(message: "会话已不存在，请刷新列表", httpStatus: 404) }
+            guard exists else { throw ClientError(message: L10n.tr("会话已不存在，请刷新列表", "Session no longer exists. Refresh the list."), httpStatus: 404) }
             identity = ["request_id": .string(UUID().uuidString), "expected_revision": .number(revision)]
             if snapshot["runtime_generation"] != .null {
                 guard case .number(let generation) = snapshot["runtime_generation"],
                       generation.isFinite, generation >= 0, generation.rounded() == generation else {
-                    throw ClientError(message: "会话版本快照无效，请检查 Hermes 后端版本")
+                    throw ClientError(message: L10n.tr("会话版本快照无效，请检查 Hermes 后端版本", "Invalid session version snapshot. Check your Hermes server version."))
                 }
                 identity["expected_generation"] = .number(generation)
             }
@@ -132,7 +135,7 @@ import OSLog
         } catch let error as ClientError {
             mutationLogger.error("Session mutation failed: method=\(changes == nil ? "DELETE" : "PATCH", privacy: .public), HTTP \(error.httpStatus ?? 0), snapshot=\(snapshot != nil)")
             guard error.httpStatus == 409 else { throw error }
-            throw ClientError(message: "会话修改被拒绝，可能已发生变化或正在使用中；请刷新后重试。\(error.message)", httpStatus: 409)
+            throw ClientError(message: L10n.tr("会话修改被拒绝，可能已发生变化或正在使用中；请刷新后重试。\(error.message)", "Session update was rejected because it may have changed or is currently in use. Refresh and try again. \(error.message)"), httpStatus: 409)
         }
     }
     // Nonisolated async work runs on the generic executor, outside the UI actor.
@@ -140,7 +143,7 @@ import OSLog
     nonisolated private static func decodeResponse(_ data: Data) async throws -> JSON {
         try Task.checkCancellation()
         guard let value = try? JSONDecoder().decode(JSON.self, from: data) else {
-            throw ClientError(message: "服务接口未返回 JSON，请检查地址或升级 Hermes")
+            throw ClientError(message: L10n.tr("服务接口未返回 JSON，请检查地址或升级 Hermes", "Server endpoint did not return JSON. Check the address or upgrade Hermes."))
         }
         try Task.checkCancellation()
         return value
@@ -221,7 +224,7 @@ import OSLog
     }
     func testConnection() async throws -> JSON { try await rest("/api/status") }
     func imageData(for request: RemoteImageRequest) async throws -> Data {
-        guard request.conversation.service == service else { throw ClientError(message: "图片所属服务已切换") }
+        guard request.conversation.service == service else { throw ClientError(message: L10n.tr("图片所属服务已切换", "The server for this image has changed")) }
         do {
             let result = try await rest("/api/fs/read-data-url", query: [
                 URLQueryItem(name: "path", value: request.path),
@@ -231,9 +234,9 @@ import OSLog
             return try await Self.decodeImageData(result["dataUrl"].string)
         } catch let error as ClientError {
             switch error.httpStatus {
-            case 403: throw ClientError(message: "服务端不允许读取这张图片（HTTP 403）", httpStatus: 403)
-            case 404: throw ClientError(message: "图片已被清理、会话不存在，或此服务尚未提供图片读取接口（HTTP 404）", httpStatus: 404)
-            case 413: throw ClientError(message: "图片超过服务端预览大小限制（HTTP 413）", httpStatus: 413)
+            case 403: throw ClientError(message: L10n.tr("服务端不允许读取这张图片（HTTP 403）", "Server denied access to this image (HTTP 403)"), httpStatus: 403)
+            case 404: throw ClientError(message: L10n.tr("图片已被清理、会话不存在，或此服务尚未提供图片读取接口（HTTP 404）", "Image was removed, session does not exist, or this server does not support image reading (HTTP 404)"), httpStatus: 404)
+            case 413: throw ClientError(message: L10n.tr("图片超过服务端预览大小限制（HTTP 413）", "Image exceeds the server preview size limit (HTTP 413)"), httpStatus: 413)
             default: throw error
             }
         }
@@ -241,7 +244,7 @@ import OSLog
     /// Same authenticated read as images, but any extension is allowed and the
     /// bytes are returned untouched for the save panel.
     func fileData(for request: RemoteFileRequest) async throws -> Data {
-        guard request.conversation.service == service else { throw ClientError(message: "文件所属服务已切换") }
+        guard request.conversation.service == service else { throw ClientError(message: L10n.tr("文件所属服务已切换", "The server for this file has changed")) }
         do {
             let result = try await rest("/api/fs/read-data-url", query: [
                 URLQueryItem(name: "path", value: request.path),
@@ -251,9 +254,9 @@ import OSLog
             return try await Self.decodeFileData(result["dataUrl"].string)
         } catch let error as ClientError {
             switch error.httpStatus {
-            case 403: throw ClientError(message: "服务端不允许读取这个文件（HTTP 403）", httpStatus: 403)
-            case 404: throw ClientError(message: "文件已被清理、会话不存在，或此服务尚未提供文件读取接口（HTTP 404）", httpStatus: 404)
-            case 413: throw ClientError(message: "文件超过服务端读取大小限制（HTTP 413）", httpStatus: 413)
+            case 403: throw ClientError(message: L10n.tr("服务端不允许读取这个文件（HTTP 403）", "Server denied access to this file (HTTP 403)"), httpStatus: 403)
+            case 404: throw ClientError(message: L10n.tr("文件已被清理、会话不存在，或此服务尚未提供文件读取接口（HTTP 404）", "File was removed, session does not exist, or this server does not support file reading (HTTP 404)"), httpStatus: 404)
+            case 413: throw ClientError(message: L10n.tr("文件超过服务端读取大小限制（HTTP 413）", "File exceeds the server read size limit (HTTP 413)"), httpStatus: 413)
             default: throw error
             }
         }
@@ -264,13 +267,13 @@ import OSLog
         try Task.checkCancellation()
         var auth: URLQueryItem
         if status["auth_required"].bool {
-            guard !credentials.accessToken.isEmpty else { throw ClientError(message: "此服务需要原生登录，请在设置中登录") }
+            guard !credentials.accessToken.isEmpty else { throw ClientError(message: L10n.tr("此服务需要原生登录，请在设置中登录", "This server requires native login. Sign in from Settings.")) }
             let ticket = try await rest("/api/auth/ws-ticket", method: "POST")
             try Task.checkCancellation()
-            guard !ticket["ticket"].string.isEmpty else { throw ClientError(message: "缺少 WebSocket 票据，请升级 Hermes") }
+            guard !ticket["ticket"].string.isEmpty else { throw ClientError(message: L10n.tr("缺少 WebSocket 票据，请升级 Hermes", "Missing WebSocket ticket. Please upgrade Hermes.")) }
             auth = URLQueryItem(name: "ticket", value: ticket["ticket"].string)
         } else {
-            guard !credentials.sessionToken.isEmpty else { throw ClientError(message: "缺少登录凭据，请在设置中通过浏览器登录") }
+            guard !credentials.sessionToken.isEmpty else { throw ClientError(message: L10n.tr("缺少登录凭据，请在设置中通过浏览器登录", "Missing login credentials. Sign in via browser in Settings.")) }
             auth = URLQueryItem(name: "token", value: credentials.sessionToken)
         }
         try Task.checkCancellation()
@@ -295,17 +298,17 @@ import OSLog
             }
         }
         do { _ = try await execute(.capabilities) }
-        catch { disconnect(); throw ClientError(message: "WebSocket/协议连接失败：\(error.localizedDescription)。请核对 Hermes revision 与认证配置", retryable: Self.isTransientConnectionError(error)) }
+        catch { disconnect(); throw ClientError(message: L10n.tr("WebSocket/协议连接失败：\(error.localizedDescription)。请核对 Hermes revision 与认证配置", "WebSocket/protocol connection failed: \(error.localizedDescription). Check your Hermes revision and authentication settings."), retryable: Self.isTransientConnectionError(error)) }
     }
     func disconnect() {
         reader?.cancel(); reader = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil
         let calls = pending; pending.removeAll()
         timeouts.values.forEach { $0.cancel() }; timeouts.removeAll()
-        calls.values.forEach { $0.resume(throwing: ClientError(message: "连接中断；发送结果可能未知，请查询历史后再决定是否重发")) }
+        calls.values.forEach { $0.resume(throwing: ClientError(message: L10n.tr("连接中断；发送结果可能未知，请查询历史后再决定是否重发", "Connection interrupted; delivery result may be unknown. Check history before resending."))) }
     }
     func execute(_ request: HermesRPCRequest) async throws -> JSON {
         if case .attach(let profile, let runtimeID, let attachment) = request {
-            guard let expectedSocket = socket else { throw ClientError(message: "服务未连接") }
+            guard let expectedSocket = socket else { throw ClientError(message: L10n.tr("服务未连接", "Server not connected")) }
             let id = "mac-" + UUID().uuidString
             let method = request.method
             let filename = attachment.name
@@ -328,7 +331,7 @@ import OSLog
     }
 
     func request(_ method: String, _ params: [String: JSON] = [:]) async throws -> JSON {
-        guard let expectedSocket = socket else { throw ClientError(message: "服务未连接") }
+        guard let expectedSocket = socket else { throw ClientError(message: L10n.tr("服务未连接", "Server not connected")) }
         let id = "mac-" + UUID().uuidString
         let payload = try await Self.encodeRPCFrame(id: id, method: method, params: params)
         return try await sendEncodedFrame(id: id, payload: payload, expectedSocket: expectedSocket)
@@ -336,9 +339,9 @@ import OSLog
 
     private func sendEncodedFrame(id: String, payload: String, expectedSocket: URLSessionWebSocketTask) async throws -> JSON {
         try Task.checkCancellation()
-        guard let currentSocket = socket else { throw ClientError(message: "服务未连接") }
+        guard let currentSocket = socket else { throw ClientError(message: L10n.tr("服务未连接", "Server not connected")) }
         guard currentSocket === expectedSocket else {
-            throw ClientError(message: "连接中断；发送结果可能未知，请查询历史后再决定是否重发")
+            throw ClientError(message: L10n.tr("连接中断；发送结果可能未知，请查询历史后再决定是否重发", "Connection interrupted; delivery result may be unknown. Check history before resending."))
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -347,7 +350,7 @@ import OSLog
                 timeouts[id] = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(90))
                     guard !Task.isCancelled else { return }
-                    self?.finish(id, .failure(ClientError(message: "请求超时，结果未知；不会自动重发")))
+                    self?.finish(id, .failure(ClientError(message: L10n.tr("请求超时，结果未知；不会自动重发", "Request timed out; result unknown and will not resend automatically."))))
                 }
                 Task { [weak self] in
                     do { try await currentSocket.send(.string(payload)) }
@@ -361,7 +364,7 @@ import OSLog
         }
     }
     func respond(id: String, result: JSON? = nil) async throws {
-        guard let socket else { throw ClientError(message: "连接中断，审批尚未提交") }
+        guard let socket else { throw ClientError(message: L10n.tr("连接中断，审批尚未提交", "Connection interrupted; approval was not submitted.")) }
         var frame: [String: JSON] = ["jsonrpc": .string("2.0"), "id": .string(id)]
         if let result { frame["result"] = result }
         else { frame["error"] = .object(["code": .number(-32601), "message": .string("HermesMac does not support this server request")]) }
