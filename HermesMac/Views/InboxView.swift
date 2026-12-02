@@ -22,6 +22,10 @@ struct InboxView: View {
                 }
                 .padding(16)
                 Divider()
+                if !store.connected {
+                    Text(L10n.tr("连接 Hermes 服务后可刷新收件箱。", "Connect to Hermes to refresh the inbox."))
+                        .font(.caption).foregroundStyle(.secondary).padding(12)
+                }
                 if let error = store.inbox.error {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(error).font(.caption).textSelection(.enabled)

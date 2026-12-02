@@ -139,9 +139,8 @@ struct InboxItem: Identifiable, Equatable {
             guard epoch == origin else { return }
             pending.removeValue(forKey: id); writeRevision += 1
             paint(id, unread: item.unread)
-            if (error as? ClientError)?.rpcCode == -32601 {
-                available = false; loaded = true; items = []; pending = [:]; self.error = nil
-            } else { self.error = error.localizedDescription }
+            // Read-state support must not erase a successfully loaded list.
+            self.error = error.localizedDescription
         }
     }
 

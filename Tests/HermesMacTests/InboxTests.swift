@@ -99,11 +99,12 @@ import XCTest
         XCTAssertTrue(store.loaded); XCTAssertNil(store.error)
     }
 
-    func testMissingReadRPCAlsoHidesEntry() async {
+    func testMissingReadRPCPreservesLoadedListAndReportsError() async {
         let (store, rpc) = await loaded()
         let write = Task { await store.markRead("s0") }; await wait(rpc, 2)
         rpc.pending[1].resume(throwing: ClientError(message: "unknown method", rpcCode: -32601)); await write.value
-        XCTAssertFalse(store.available); XCTAssertTrue(store.items.isEmpty); XCTAssertNil(store.error)
+        XCTAssertTrue(store.available); XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(store.unreadCount, 1); XCTAssertEqual(store.error, "unknown method")
     }
 
     func testBurstEventsDuringRequestProduceOneFollowup() async throws {

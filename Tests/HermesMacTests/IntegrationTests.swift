@@ -109,6 +109,18 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(store.canSend)
     }
 
+    func testOpeningInboxRefreshesWithoutWaitingForChangeEvents() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        XCTAssertTrue(store.inbox.items.isEmpty)
+        _ = try await fixture(["action": .string("configure"), "inbox_items": .object(["a": .array([inboxItem("new-unread")])])])
+        // No global event or separate list request: entry navigation must fetch itself.
+        await store.showInbox()
+        XCTAssertTrue(store.destination == .inbox)
+        XCTAssertEqual(store.inbox.items.first?.id, "new-unread")
+        XCTAssertEqual(store.inbox.unreadCount, 1)
+    }
+
     func testInboxRunningIsReadOnlyAndGlobalEventRefreshes() async throws {
         let (store, client, defaults, name) = try await prepare()
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }

@@ -182,7 +182,10 @@ enum ConnectionStatus: Equatable {
         guard !selectedProfile.isEmpty else { return }
         current?.commitPendingStream()
         navigation = UUID(); inboxNavigation = UUID(); destination = .inbox; modelConfirmation = nil
+        let origin = inboxNavigation
         await botScreen.close()
+        guard origin == inboxNavigation, destination == .inbox else { return }
+        await inbox.refresh()
     }
 
     func openInboxItem(_ id: String) async {
