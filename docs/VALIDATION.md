@@ -1,5 +1,22 @@
 # 验证与人工验收
 
+### 2026-12-03 Task Inbox
+
+新增原生定时任务收件箱。源码契约对照 `208a7834eeb0c7f929fdbf77617df7831798701d`，mock 不是实际 Hermes 服务。自动化覆盖：profile/service/A→B→A 迟到响应；已读写入确认之后到达的旧列表；失败回滚、重叠写入、跨客户端后续权威状态；未知 RPC 隐藏入口、临时错误保留缓存；运行中详情只读；聊天草稿/选择恢复、隐藏聊天未读、重连保持路由、延迟创建不抢导航；全局无 session_id 事件；收件箱进入释放电脑控制且不停止桌面；最新 `gui` source 协商；结果使用 REST 历史与 metadata-only resume，未知运行请求不会被自动回应。
+
+性能验证使用确定性代表负载：500 条输入最多保留 200 条；请求期间连续 1,000 个全局事件只增加一次后续列表 RPC，测试含 1.5 秒合并等待约 1.65 秒完成。此项验证内存/请求数量上界，不是 Instruments 或真实服务延迟测量，也不声称有收件箱上线前的实测基线。原会话事件热路径仅增加常数时间的可见目标判断。
+
+验证命令：`python3 script/generate_project.py`、`./script/test.sh --filter Inbox`、`./script/test.sh`、`./script/build_and_run.sh --build` 和 `git diff --check`。subagent 初次全量 206 项测试、1 项真实服务测试无凭据跳过、0 失败。父 agent 独立审查后修复首次临时失败导致入口不可达、继续过的会话往返收件箱后在生成期间被错误锁为只读，并让收件箱请求与聊天恢复并行；补充首次失败重试、重连 runtime 绑定与生成期间返回聊天的回归验证。最终全量 207 项测试、1 项真实服务测试无凭据跳过、0 失败（27.5 秒）；重新签名 Debug 构建成功，仅有未依赖 AppIntents 的 metadata extraction 提示。日志 `/tmp/hermes-inbox-acceptance-tests.log`、`/tmp/hermes-mac-build.log`；subagent 报告 `/tmp/hermes-inbox-implementation-result.md`。未启动实际应用进行 UI 或线上任务验证。
+
+待父代理/人工验收：
+
+1. 启动 Debug 应用，确认 68 pt rail 的 profile 下方有居中 30 pt 分隔线和收件箱徽标，Settings 在底部，英文/中文 tooltip 正确；长 profile 列表仍可滚动。
+2. 当前 profile 创建普通 GUI 定时任务，确认最新后端默认投递收件箱；Bot Chat 例外不变。另一个 profile 的结果不可混入。
+3. 打开已完成的 Markdown/工具/媒体结果，加载更早历史；已读徽标应与另一客户端同步，“标为未读”失败应回滚。空结果、断线/重试、旧服务 `-32601` 隐藏入口也需检查。
+4. 运行中任务不出现输入/审批/澄清/模型/打断控件；完成后刷新可“继续对话”。使用实际登录/票据发送新回复，验证后端确实将 cron 转为 `gui`，不以 mock 成功代替认证和 policy 验证。
+5. 写聊天草稿后进入收件箱，原聊天后台完成仍标未读；点 profile 恢复原聊天/草稿，断线重连留在收件箱；切换服务清除旧详情。
+6. 在电脑控制状态进入收件箱，确认 viewer/轮询关闭、租约归还而桌面保持运行；回聊天可重新打开电脑。
+
 ### 2026-11-25 助手回复中的 Markdown 服务器图片
 
 回归测试使用 `![小红书黄金讨论折线图](/home/egg/projects/xhs-gold-index/gold-discussion.png)`，确认解析为远程图片，并验证与 `MEDIA:` 去重、带空格路径、代码示例及外链过滤。模拟 HTTP 校验解码后的路径、profile、持久会话 ID 和认证，以及读取到的 PNG 字节。全量测试 182 项通过，1 项真实服务测试跳过，签名 Debug 构建成功。尚未在真实会话中打开该图片。

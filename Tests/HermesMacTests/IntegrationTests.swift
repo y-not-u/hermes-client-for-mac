@@ -58,6 +58,103 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         ])])
     }
 
+    private func inboxItem(_ id: String, running: Bool = false) -> JSON {
+        .object(["session_id": .string(id), "job_id": .string("job"), "job_name": .string("Scheduled research"),
+                 "preview": .string("**Result**"), "delivered_at": .number(123), "unread": .bool(true), "running": .bool(running)])
+    }
+
+    func testInboxNavigationPreservesDraftHiddenUnreadAndReconnectDestination() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "chat"; await store.send()
+        let chat = try XCTUnwrap(store.current)
+        store.draft = "preserved draft"
+        _ = try await fixture(["action": .string("configure"), "inbox_items": .object(["a": .array([inboxItem("cron-finished")])])])
+        await store.inbox.refresh(); await store.showInbox()
+        await store.openInboxItem("cron-finished")
+        XCTAssertEqual(store.selectedSession, chat.key.storedID)
+        XCTAssertEqual(store.current?.messages.last?.text, "**Result**")
+        XCTAssertFalse(store.canSend)
+        try await emit(chat.key.storedID, type: "message.complete", text: "hidden reply")
+        try await eventually { chat.unread }
+        await store.connect()
+        XCTAssertTrue(store.destination == .inbox)
+        XCTAssertEqual(store.inboxSelection, "cron-finished")
+        XCTAssertNotNil(store.current?.runtimeID, "reconnection must restore the selected inbox viewer")
+        let report = try await fixture(["action": .string("stats")])
+        XCTAssertFalse(report["responses"].array.contains { $0["id"].string == "inbox-unknown" })
+        let resumes = report["requests"].array.filter { $0["method"].string == "session.resume" && $0["params"]["session_id"].string == "cron-finished" }
+        XCTAssertEqual(resumes.count, 2, "the inbox detail must resume again after reconnecting")
+        XCTAssertTrue(resumes.allSatisfy { $0["params"]["omit_messages"].bool })
+        await store.selectProfile("a")
+        XCTAssertTrue(store.destination == .chat)
+        XCTAssertEqual(store.selectedSession, chat.key.storedID)
+        XCTAssertEqual(store.draft, "preserved draft")
+        await store.showInbox(); await store.openInboxItem("cron-finished"); await store.continueInboxItem()
+        XCTAssertTrue(store.destination == .chat)
+        XCTAssertEqual(store.selectedSession, "cron-finished")
+        XCTAssertFalse(store.current?.inboxResult == true)
+        let continued = try XCTUnwrap(store.current)
+        try await emit(continued.key.storedID, type: "message.start")
+        try await eventually { continued.generating }
+        await store.showInbox(); await store.openInboxItem(continued.key.storedID)
+        XCTAssertTrue(continued.inboxResult)
+        // The mock resume snapshot is idle; model another streaming event after attachment.
+        try await emit(continued.key.storedID, type: "message.start")
+        try await eventually { continued.generating }
+        await store.selectProfile("a")
+        XCTAssertTrue(continued.generating)
+        XCTAssertFalse(continued.inboxResult, "returning a continued session to chat must restore its controls even during generation")
+        store.draft = "follow up"
+        XCTAssertTrue(store.canSend)
+    }
+
+    func testInboxRunningIsReadOnlyAndGlobalEventRefreshes() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture(["action": .string("configure"), "inbox_items": .object(["a": .array([inboxItem("cron-running", running: true)])])])
+        _ = try await fixture(["action": .string("global_event")])
+        try await eventually { store.inbox.items.first?.id == "cron-running" }
+        await store.showInbox(); await store.openInboxItem("cron-running")
+        let c = try XCTUnwrap(store.current)
+        await store.continueInboxItem(); await store.interrupt(conversation: c)
+        store.draft = "must not submit"; await store.send()
+        XCTAssertTrue(store.destination == .inbox); XCTAssertFalse(store.canSwitchModel)
+        let report = try await fixture(["action": .string("stats")])
+        XCTAssertFalse(report["requests"].array.contains { ["prompt.submit", "session.interrupt", "config.set"].contains($0["method"].string) })
+        await store.connect(address: "http://localhost:" + String(try XCTUnwrap(URL(string: address)?.port)))
+        XCTAssertTrue(store.destination == .chat)
+        XCTAssertNil(store.inboxSelection)
+    }
+
+    func testInboxEntryClosesComputerAndReleasesControlWithoutStoppingDesktop() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        await store.botScreen.open(); await store.botScreen.start(); await store.botScreen.takeOver()
+        XCTAssertTrue(store.botScreen.hasControl)
+        await store.showInbox()
+        XCTAssertFalse(store.botScreen.isOpen); XCTAssertNil(store.botScreen.viewer)
+        XCTAssertFalse(store.botScreen.hasControl)
+        let report = try await fixture(["action": .string("inspect")])
+        XCTAssertEqual(report["display_states"]["a"]["lease"]["holder"].string, "agent")
+        XCTAssertTrue(report["display_states"]["a"]["running"].bool)
+    }
+
+    func testInboxEntryInvalidatesPendingCreateAndNegotiatesGUISource() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture(["action": .string("configure"), "create_sources": .array([.string("gui"), .string("cli")]), "create_delay": .number(0.3)])
+        await store.connect()
+        XCTAssertEqual(client.createSource, "gui")
+        store.draft = "pending create"
+        let sending = Task { await store.send() }
+        try await Task.sleep(for: .milliseconds(100))
+        await store.showInbox(); await sending.value
+        XCTAssertTrue(store.destination == .inbox); XCTAssertNil(store.selectedSession)
+        let report = try await fixture(["action": .string("stats")])
+        XCTAssertEqual(report["requests"].array.first { $0["method"].string == "session.create" }?["params"]["source"], .string("gui"))
+    }
+
     func testCompletedReplyRefreshesSessionTitle() async throws {
         let (store, client, defaults, name) = try await prepare()
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }

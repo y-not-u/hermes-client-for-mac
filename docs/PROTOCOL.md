@@ -10,6 +10,14 @@
 
 已知后端兼容问题：`4d043038` 的历史元数据授权未包含旧客户端使用的 `source=dashboard`，可能出现快照 `exists=true`、PATCH 却返回 404 `not_found`。这是服务端历史来源判定问题；当前实机使用 [后端兼容补丁](patches/hermes-dashboard-history-control.patch)，保留原有用户归属检查，客户端不会绕过服务端授权。实机验证见 [VALIDATION.md](VALIDATION.md)。
 
+## Task Inbox（源码契约）
+
+收件箱额外对照官方 revision `208a7834eeb0c7f929fdbf77617df7831798701d` 的 `gateway/session_inbox.py`、`gateway/session_controls.py`、`cron/inbox.py` 与桌面 inbox store。它是定时任务结果，不是通用待办事项。`inbox.list.items` 每项含 `session_id`, `job_id`, `job_name`, `delivered_at`（Unix 秒）, `preview`, `unread`, `running`。`unread_count` 对应最新 200 条，因此原生客户端始终请求 200 条并限制内存记录数。读状态归服务端所有，与其他客户端共享；乐观写入失败回滚，写入完成前启动的旧列表不能覆盖写入结果，完成后新列表恢复服务端权威。
+
+`gateway.ready.payload.change_events` 表示全局变化事件可用；`event` 中的 `params.type=sessions.changed` 没有 session_id，必须在会话路由前处理。事件合并窗口 1.5 秒，请求期间最多保留一次后续刷新；未宣布推送能力时每 60 秒低频刷新。连接、重连、profile 切换和手动操作也刷新。`-32601` 隐藏入口，临时错误保留缓存并允许重试。
+
+查看结果保留原聊天选择和草稿，使用既有每页 20 条 REST 历史和 `omit_messages=true` 恢复状态。收件箱详情不提供输入、模型修改、打断、审批或澄清响应，也不自动处理未知运行请求。完成结果可显式“继续对话”；真正转换在后端 `prompt.submit` 发生，且仅允许网关从真实认证/transport 推导的 `gui` surface。现有 `/api/ws` 登录票据/legacy-token 路径保持不变，客户端不宣称 `desktop_local` 或伪造 capability。`gui` 创建标签使最新后端普通 GUI 定时任务默认投递收件箱（Bot Chat 例外），它本身不授予继续权限。真实服务票据与继续行为仍须实机验证；mock 只能验证原生行为和请求契约。
+
 ## HTTP
 
 | 接口 | 用途与归属 |
@@ -38,7 +46,10 @@
 
 | 方法 | 参数与行为 |
 | --- | --- |
-| `session.create` | `profile`, `source=dashboard`, `close_on_disconnect=false` |
+| `session.describe` | 无参数；协商 `session_create.sources`，包含 `gui` 时选择它；旧版未提供时保留 `dashboard` |
+| `session.create` | `profile`, 协商后的 `source=gui`（旧版 `dashboard`）, `close_on_disconnect=false` |
+| `inbox.list` | `profile`, `limit=200`；当前 profile 最新定时任务结果与 `unread_count` |
+| `inbox.read` | `profile`, 持久 `session_id`, `read`；返回 `session_id`, `unread` |
 | `session.resume` | `profile`, 持久 `session_id`, `omit_messages=true`；只获取运行状态、inflight 和待处理请求，不传输完整历史 |
 | `prompt.submit` | `profile`, 运行时 `session_id`, `text`；运行中的“完成后发送”额外传 `queued=true` |
 | `session.redirect` | `profile`, 运行时 `session_id`, `text`，取消当前模型请求并改向；普通追加不调用 |

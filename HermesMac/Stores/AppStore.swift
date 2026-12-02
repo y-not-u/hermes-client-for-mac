@@ -41,6 +41,12 @@ enum ConnectionStatus: Equatable {
 }
 
 @MainActor @Observable final class AppStore {
+    enum Destination { case chat, inbox }
+    var destination: Destination = .chat
+    let inbox = InboxStore()
+    var inboxSelection: String?
+    private var inboxNavigation = UUID()
+    private var gatewayChangeEvents = false
     let botScreen = BotScreenStore()
     /// Restored at init so the first frame already matches the saved pane state.
     let restoreBotScreenOpen = LocalPrefs.botScreenOpen
@@ -137,7 +143,7 @@ enum ConnectionStatus: Equatable {
         }
         for key in conversationAccessOrder {
             guard conversations.count > maxCachedConversations else { break }
-            guard let c = conversations[key], key != currentKey,
+            guard let c = conversations[key], key != currentKey, key != visibleConversationKey,
                   !c.generating, !c.uncertain, !c.loading, !c.queryingStatus, !c.unread,
                   c.recoverableMessageID == nil, c.approvals.isEmpty, c.submittingApprovals.isEmpty,
                   c.clarifyRequests.isEmpty, c.submittingClarify.isEmpty,
@@ -166,7 +172,44 @@ enum ConnectionStatus: Equatable {
     }
     var service: String { client?.service ?? address }
     var currentKey: ConversationKey? { selectedSession.map { ConversationKey(service: service, profile: selectedProfile, storedID: $0) } }
-    var current: Conversation? { currentKey.flatMap { conversations[$0] } }
+    var visibleConversationKey: ConversationKey? {
+        destination == .chat ? currentKey : inboxSelection.map { ConversationKey(service: service, profile: selectedProfile, storedID: $0) }
+    }
+    var current: Conversation? { visibleConversationKey.flatMap { conversations[$0] } }
+    var selectedInboxItem: InboxItem? { inbox.items.first { $0.id == inboxSelection } }
+
+    func showInbox() async {
+        guard !selectedProfile.isEmpty else { return }
+        current?.commitPendingStream()
+        navigation = UUID(); inboxNavigation = UUID(); destination = .inbox; modelConfirmation = nil
+        await botScreen.close()
+    }
+
+    func openInboxItem(_ id: String) async {
+        guard destination == .inbox, let client, inbox.items.contains(where: { $0.id == id }) else { return }
+        inboxNavigation = UUID(); inboxSelection = id
+        let origin = inboxNavigation; let epoch = generation
+        let key = ConversationKey(service: service, profile: selectedProfile, storedID: id)
+        let c = conversations[key] ?? Conversation(key: key)
+        c.inboxResult = true
+        conversations[key] = c; touchConversation(key)
+        defer { pruneConversationCache() }
+        await inbox.markRead(id)
+        guard origin == inboxNavigation, epoch == generation, destination == .inbox else { return }
+        await resume(c, client: client, epoch: epoch)
+    }
+
+    func continueInboxItem() async {
+        guard destination == .inbox, let item = selectedInboxItem, !item.running,
+              current?.generating != true, connected else { return }
+        // Admission and policy conversion happen on the gateway at prompt.submit.
+        current?.inboxContinued = true
+        current?.inboxResult = false
+        destination = .chat
+        await openSession(item.id)
+        guard destination == .chat, selectedSession == item.id else { return }
+        await botScreen.configure(client: client, profile: selectedProfile, connected: connected)
+    }
     func image(for request: RemoteImageRequest) async throws -> RemoteImageFile {
         guard let client, client.service == request.conversation.service else {
             throw ClientError(message: L10n.tr("请先连接图片所属的 Hermes 服务", "Please connect to the Hermes Server that owns this image first"))
@@ -181,10 +224,10 @@ enum ConnectionStatus: Equatable {
     }
     var profileTitle: String { profiles.first(where: { $0.name == selectedProfile })?.displayName ?? "Hermes" }
     var canSend: Bool {
-        connected && !selectedProfile.isEmpty && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
+        destination == .chat && connected && !selectedProfile.isEmpty && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
         && !sendingAttachments && (draftAttachments.isEmpty || current?.generating != true)
         && !(currentKey.map { sendingSessions.contains($0) } ?? (creatingSessions[navigation] != nil))
-        && !modelSwitching.contains(selectedProfile) && current?.readOnlyReason == nil && current?.loading != true
+        && !modelSwitching.contains(selectedProfile) && current?.readOnlyReason == nil && current?.inboxResult != true && current?.loading != true
         && (selectedSession == nil || current != nil)
         && (currentKey.map { !sessionMutations.contains($0) } ?? true)
         && current?.uncertain != true
@@ -194,11 +237,11 @@ enum ConnectionStatus: Equatable {
     }
     var modelCatalog: ModelCatalog? { modelCatalogs[modelContext] }
     var canSwitchModel: Bool {
-        connected && !selectedProfile.isEmpty
+        destination == .chat && connected && !selectedProfile.isEmpty
         && !(currentKey.map { sendingSessions.contains($0) } ?? (creatingSessions[navigation] != nil))
         && current?.generating != true && current?.uncertain != true
         && !modelSwitching.contains(selectedProfile) && current?.loading != true
-        && current?.readOnlyReason == nil && (selectedSession == nil || current?.runtimeID != nil)
+        && current?.readOnlyReason == nil && current?.inboxResult != true && (selectedSession == nil || current?.runtimeID != nil)
         && (currentKey.map { !sessionMutations.contains($0) } ?? true)
     }
     func loadModels(refresh: Bool = false) async {
@@ -308,7 +351,7 @@ enum ConnectionStatus: Equatable {
             let c: Conversation
             if let current { c = current }
             else {
-                let snapshot = try await client.execute(.createSession(profile: profile))
+                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
                 guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
@@ -396,6 +439,8 @@ enum ConnectionStatus: Equatable {
                 await botScreen.close()
                 guard connectionAttempt == attempt else { return }
             }
+            inbox.configure(service: next.service, profile: changed ? "" : selectedProfile, client: nil, connected: false)
+            if changed { destination = .chat; inboxSelection = nil; inboxNavigation = UUID(); navigation = UUID() }
             generation = attempt; activated = true
             let epoch = attempt
             botScreen.disconnected()
@@ -405,6 +450,7 @@ enum ConnectionStatus: Equatable {
             sendingSessions = []; creatingSessions = [:]; routes = [:]; earlyFrames = [:]; buffered = []; flushTask?.cancel(); flushTask = nil
             if changed { conversationAccessOrder = []; conversations = [:]; sessions = [:]; profiles = []; sendingSessions = []; creatingSessions = [:]; selectedProfile = ""; selectedSession = nil; draft = ""; search = "" }
             address = next.service; local.address = address
+            gatewayChangeEvents = false
             installCallbacks(next, epoch: epoch)
             try await next.connect(); guard epoch == generation else { return }
             try await restoreConnection(next, epoch: epoch)
@@ -430,7 +476,7 @@ enum ConnectionStatus: Equatable {
         }
         let saved = local.state(service)
         let profile = profiles.contains(where: { $0.name == selectedProfile }) ? selectedProfile : (profiles.contains(where: { $0.name == saved.selectedProfile }) ? saved.selectedProfile : profiles.first?.name ?? "")
-        await selectProfile(profile)
+        await selectProfile(profile, preservingDestination: true)
     }
     private func scheduleReconnect(_ client: HermesClient, epoch: UUID) {
         guard reconnectTask == nil else { return }
@@ -444,6 +490,7 @@ enum ConnectionStatus: Equatable {
                 guard let self, epoch == self.generation, !Task.isCancelled else { return }
                 self.connectionStatus = .reconnecting
                 do {
+                    self.gatewayChangeEvents = false
                     try await client.connect()
                     guard epoch == self.generation, !Task.isCancelled else { return }
                     try await self.restoreConnection(client, epoch: epoch)
@@ -492,22 +539,34 @@ enum ConnectionStatus: Equatable {
             self.flushTask?.cancel(); self.flushTask = nil
             let frames = self.buffered; self.buffered = []; frames.forEach { self.route($0) }
             self.botScreen.disconnected()
+            self.inbox.configure(service: self.service, profile: self.selectedProfile, client: nil, connected: false)
             self.connected = false; self.connectionStatus = .disconnectedWaitingReconnect; self.error = error.localizedDescription
             for c in self.conversations.values { if c.generating { c.uncertain = true }; c.runtimeID = nil }
             self.scheduleReconnect(client, epoch: epoch)
         }
     }
-    func selectProfile(_ profile: String) async {
+    func selectProfile(_ profile: String, preservingDestination: Bool = false) async {
         guard profiles.contains(where: { $0.name == profile }) else { return }
+        current?.commitPendingStream()
+        if !preservingDestination { destination = .chat; inboxSelection = nil; inboxNavigation = UUID() }
         modelConfirmation = nil
         current?.commitPendingStream()
         navigation = UUID(); selectedProfile = profile; selectedSession = local.state(service).lastSession[profile]; search = ""
         draft = local.state(service).drafts[LocalState.draftKey(profile: profile, session: selectedSession)] ?? ""
         local.update(service) { $0.selectedProfile = profile }
-        if let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
-        await botScreen.configure(client: client, profile: profile, connected: connected)
+        if !preservingDestination, let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
+        let origin = navigation
+        inbox.configure(service: service, profile: profile, client: client, connected: connected, changeEvents: gatewayChangeEvents)
+        // Inbox latency must not delay restoring the ordinary chat workspace.
+        async let inboxRefresh: Void = inbox.refresh()
+        guard origin == navigation else { return }
+        await botScreen.configure(client: client, profile: profile, connected: connected && destination == .chat)
         await loadSessions(profile: profile)
-        if let selectedSession { await openSession(selectedSession, profile: profile) }
+        guard origin == navigation else { return }
+        if destination == .chat, let selectedSession {
+            await openSession(selectedSession, profile: profile)
+        }
+        await inboxRefresh
     }
     func cycleProfile(_ direction: Int) {
         guard !profiles.isEmpty else { return }
@@ -537,7 +596,7 @@ enum ConnectionStatus: Equatable {
         }
     }
     private func restoreDraft() { draft = local.state(service).drafts[LocalState.draftKey(profile: selectedProfile, session: selectedSession)] ?? "" }
-    func newSession() { current?.commitPendingStream(); defer { pruneConversationCache() }; modelConfirmation = nil; navigation = UUID(); selectedSession = nil; local.update(service) { $0.lastSession.removeValue(forKey: selectedProfile) }; restoreDraft() }
+    func newSession() { current?.commitPendingStream(); destination = .chat; inboxSelection = nil; inboxNavigation = UUID(); defer { pruneConversationCache() }; modelConfirmation = nil; navigation = UUID(); selectedSession = nil; local.update(service) { $0.lastSession.removeValue(forKey: selectedProfile) }; restoreDraft() }
     func searchChanged() {
         searchTask?.cancel(); let profile = selectedProfile; let query = search
         searchTask = Task { [weak self] in
@@ -618,11 +677,16 @@ enum ConnectionStatus: Equatable {
         guard !sessionMutations.contains(ConversationKey(service: service, profile: owner, storedID: id)) else { return }
         // Leaving a session commits any buffered delta so its tail survives the switch.
         current?.commitPendingStream()
+        destination = .chat; inboxNavigation = UUID()
         navigation = UUID(); selectedSession = id; restoreDraft(); local.update(service) { $0.lastSession[owner] = id }
         let key = ConversationKey(service: service, profile: owner, storedID: id)
         touchConversation(key)
         defer { pruneConversationCache() }
-        if let c = conversations[key] { c.unread = false; if c.runtimeID != nil || c.loading { return } }
+        if let c = conversations[key] {
+            if c.inboxContinued || (!c.generating && inbox.items.first(where: { $0.id == id })?.running != true) { c.inboxResult = false }
+            c.unread = false
+            if c.runtimeID != nil || c.loading { return }
+        }
         let c = conversations[key] ?? Conversation(key: key); conversations[key] = c
         await resume(c, client: client, epoch: generation)
     }
@@ -665,7 +729,7 @@ enum ConnectionStatus: Equatable {
             c.snapshot(snapshot, history: history)
             if let historyError, c.error == nil { c.error = historyError }
             bind(c)
-            for request in snapshot["open_requests"].array where request["method"].string != "approval" && request["method"].string != "clarify" {
+            for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "approval" && request["method"].string != "clarify" {
                 try? await client.respond(id: request["id"].string)
             }
         } catch {
@@ -764,7 +828,7 @@ enum ConnectionStatus: Equatable {
             var c: Conversation
             if let current { c = current }
             else {
-                let snapshot = try await client.execute(.createSession(profile: profile))
+                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
                 guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
@@ -942,12 +1006,12 @@ enum ConnectionStatus: Equatable {
         }
     }
     func interrupt(conversation: Conversation? = nil) async {
-        guard let c = conversation ?? current, let runtime = c.runtimeID, let client, c.key.service == client.service, conversations[c.key] === c else { return }
+        guard let c = conversation ?? current, !c.inboxResult, let runtime = c.runtimeID, let client, c.key.service == client.service, conversations[c.key] === c else { return }
         do { _ = try await client.execute(.interrupt(profile: c.key.profile, runtimeID: runtime)) }
         catch { c.error = error.localizedDescription }
     }
     func approve(_ approval: Approval, conversation c: Conversation, choice: String) async {
-        guard let client, c.key.service == client.service, conversations[c.key] === c,
+        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
               c.approvals.contains(where: { $0.id == approval.id }), c.runtimeID != nil,
               approval.params["choices"].array.contains(.string(choice)), !c.uncertain, connected,
               !c.submittingApprovals.contains(approval.id) else { return }
@@ -1004,7 +1068,7 @@ enum ConnectionStatus: Equatable {
     /// Send the staged answers. The server resolves the waiting tool as soon as the last answer
     /// arrives, so the card is removed on success and kept with an error otherwise.
     func submitClarify(_ request: ClarifyRequest, conversation c: Conversation) async {
-        guard let client, c.key.service == client.service, conversations[c.key] === c,
+        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
               c.clarifyRequests.contains(where: { $0.id == request.id }), !c.uncertain, connected,
               !c.submittingClarify.contains(request.id) else { return }
         guard let index = c.clarifyRequests.firstIndex(where: { $0.id == request.id }) else { return }
@@ -1029,7 +1093,7 @@ enum ConnectionStatus: Equatable {
     }
     /// Decline every open question: the tool reports them as skipped and the turn continues.
     func cancelClarify(_ request: ClarifyRequest, conversation c: Conversation) async {
-        guard let client, c.key.service == client.service, conversations[c.key] === c,
+        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
               c.clarifyRequests.contains(where: { $0.id == request.id }),
               !c.submittingClarify.contains(request.id) else { return }
         let epoch = generation
@@ -1103,6 +1167,16 @@ enum ConnectionStatus: Equatable {
     }
     private func route(_ frame: JSON) {
         let params = frame["params"]; let id = params["session_id"].string
+        if frame["method"].string == "event", params["type"].string == "gateway.ready" {
+            gatewayChangeEvents = params["payload"]["change_events"].bool
+            inbox.setChangeEvents(gatewayChangeEvents)
+            return
+        }
+        if (frame["method"].string == "event" && params["type"].string == "sessions.changed") || frame["method"].string == "sessions.changed" {
+            let profile = params["profile"].string.isEmpty ? params["payload"]["profile"].string : params["profile"].string
+            inbox.sessionsChanged(profile: profile)
+            return
+        }
         if id.isEmpty {
             if !frame["id"].string.isEmpty { let client = client; Task { try? await client?.respond(id: frame["id"].string) } }
             return
@@ -1126,6 +1200,7 @@ enum ConnectionStatus: Equatable {
             notifyPendingApprovals(in: c)
         } else if frame["method"].string == "clarify" {
             guard let request = ClarifyRequest(frame) else {
+                guard !c.inboxResult else { return }
                 let requestID = frame["id"].string; let client = client
                 Task { try? await client?.respond(id: requestID) }
                 return
@@ -1135,7 +1210,7 @@ enum ConnectionStatus: Equatable {
                 guard c.clarifyRequests[index].questions != request.questions else { return }
                 c.clarifyRequests[index] = request
             } else { c.clarifyRequests.append(request) }
-        } else if !frame["id"].string.isEmpty {
+        } else if !frame["id"].string.isEmpty, !c.inboxResult {
             let requestID = frame["id"].string; let client = client
             Task { try? await client?.respond(id: requestID) }
             c.error = L10n.tr("此客户端尚不支持服务请求：\(frame["method"].string)", "This client does not yet support server request: \(frame["method"].string)")
@@ -1152,7 +1227,7 @@ enum ConnectionStatus: Equatable {
     func applyEvent(type: String, payload: JSON, to conversation: Conversation) {
         let wasGenerating = conversation.generating
         let active = isAppActive()
-        conversation.apply(type: type, payload: payload, visible: active && currentKey == conversation.key)
+        conversation.apply(type: type, payload: payload, visible: active && visibleConversationKey == conversation.key)
         if type == "message.complete", wasGenerating, conversation.error == nil {
             refreshSessionTitle(for: conversation.key)
         }

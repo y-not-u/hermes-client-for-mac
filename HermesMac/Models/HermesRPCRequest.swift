@@ -14,7 +14,10 @@ enum HermesRPCRequest {
     }
 
     case capabilities
-    case createSession(profile: String)
+    case describeSession
+    case inboxList(profile: String)
+    case inboxRead(profile: String, sessionID: String, read: Bool)
+    case createSession(profile: String, source: String = "dashboard")
     case resumeSession(profile: String, sessionID: String)
     case modelOptions(profile: String, runtimeID: String?, refresh: Bool)
     case setModel(profile: String, runtimeID: String, choice: ModelChoice, confirmed: Bool)
@@ -28,6 +31,9 @@ enum HermesRPCRequest {
     var method: String {
         switch self {
         case .capabilities: return "client.capabilities"
+        case .describeSession: return "session.describe"
+        case .inboxList: return "inbox.list"
+        case .inboxRead: return "inbox.read"
         case .createSession: return "session.create"
         case .resumeSession: return "session.resume"
         case .modelOptions: return "model.options"
@@ -43,10 +49,15 @@ enum HermesRPCRequest {
 
     var params: [String: JSON] {
         switch self {
+        case .inboxList(let profile):
+            return ["profile": .string(profile), "limit": .number(200)]
+        case .inboxRead(let profile, let sessionID, let read):
+            return ["profile": .string(profile), "session_id": .string(sessionID), "read": .bool(read)]
         case .capabilities:
             return ["server_requests": .bool(true)]
-        case .createSession(let profile):
-            return ["profile": .string(profile), "source": .string("dashboard"), "close_on_disconnect": .bool(false)]
+        case .describeSession: return [:]
+        case .createSession(let profile, let source):
+            return ["profile": .string(profile), "source": .string(source), "close_on_disconnect": .bool(false)]
         case .resumeSession(let profile, let sessionID):
             return ["profile": .string(profile), "session_id": .string(sessionID), "omit_messages": .bool(true)]
         case .modelOptions(let profile, let runtimeID, let refresh):

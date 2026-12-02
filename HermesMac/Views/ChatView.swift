@@ -11,6 +11,7 @@ struct ChatView: View {
     @State private var showingIconPicker = false
 
     private var currentSessionTitle: String {
+        if store.destination == .inbox { return store.selectedInboxItem?.jobName ?? L10n.tr("任务结果", "Task Result") }
         if let selected = store.selectedSession,
            let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected }) {
             return match.title
@@ -87,12 +88,15 @@ struct ChatView: View {
             // Main Conversation or Empty State
             if let c = store.current, (!c.messages.isEmpty || c.toolCount > 0 || c.generating || c.loading || c.hasOlder || c.readOnlyReason != nil || c.error != nil) {
                 conversationView(c)
+            } else if store.destination == .inbox {
+                ContentUnavailableView(L10n.tr("没有回复", "No reply"), systemImage: "text.bubble",
+                                       description: Text(L10n.tr("此任务没有可显示的回复。", "This task has no reply to display.")))
             } else {
                 emptyStateView
             }
 
             // Bottom Input
-            ComposerView(store: store)
+            if store.destination == .chat { ComposerView(store: store) }
         }
         .sheet(item: $imagePreview) { preview in
             ImagePreviewView(file: preview.file, filename: preview.filename)
@@ -335,11 +339,11 @@ struct ChatView: View {
                             .equatable()
                         }
 
-                        ForEach(c.approvals) { approval in
+                        ForEach(store.destination == .chat ? c.approvals : []) { approval in
                             ApprovalCard(approval: approval, conversation: c, store: store)
                         }
 
-                        ForEach(c.clarifyRequests) { request in
+                        ForEach(store.destination == .chat ? c.clarifyRequests : []) { request in
                             ClarifyCard(request: request, conversation: c, store: store)
                         }
 

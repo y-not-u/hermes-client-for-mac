@@ -17,23 +17,27 @@ struct ContentView: View {
                 .fill(Color(nsColor: .separatorColor).opacity(0.5))
                 .frame(width: 1)
 
-            HSplitView {
-                SessionListView(store: store)
-                    .frame(minWidth: SessionListSplit.minWidth,
-                           idealWidth: initialSessionListWidth,
-                           maxWidth: SessionListSplit.maxWidth)
-                    .background(SessionListSplitController())
+            if store.destination == .inbox {
+                InboxView(store: store)
+            } else {
+                HSplitView {
+                    SessionListView(store: store)
+                        .frame(minWidth: SessionListSplit.minWidth,
+                               idealWidth: initialSessionListWidth,
+                               maxWidth: SessionListSplit.maxWidth)
+                        .background(SessionListSplitController())
 
-                ChatComputerSplit(isOpen: store.botScreen.isOpen, expanded: computerExpanded) {
-                    ChatView(store: store, onOpenComputer: {
-                        Task { await store.botScreen.open() }
-                    })
-                } computer: {
-                    BotScreenPane(store: store.botScreen, profileTitle: store.profileTitle,
-                                  expanded: $computerExpanded)
-                }
-                .onChange(of: store.botScreen.isOpen) { _, isOpen in
-                    if !isOpen { computerExpanded = false }
+                    ChatComputerSplit(isOpen: store.botScreen.isOpen, expanded: computerExpanded) {
+                        ChatView(store: store, onOpenComputer: {
+                            Task { await store.botScreen.open() }
+                        })
+                    } computer: {
+                        BotScreenPane(store: store.botScreen, profileTitle: store.profileTitle,
+                                      expanded: $computerExpanded)
+                    }
+                    .onChange(of: store.botScreen.isOpen) { _, isOpen in
+                        if !isOpen { computerExpanded = false }
+                    }
                 }
             }
         }
@@ -188,7 +192,7 @@ struct ProfileRail: View {
                         ProfileRailItem(
                             profile: profile,
                             icon: store.profileIcon(profile.name),
-                            isSelected: store.selectedProfile == profile.name,
+                            isSelected: store.destination == .chat && store.selectedProfile == profile.name,
                             hasApproval: status?.hasApproval ?? false,
                             isBusy: status?.isBusy ?? false,
                             hasUnread: status?.hasUnread ?? false,
@@ -204,6 +208,36 @@ struct ProfileRail: View {
                             }
                         )
                         .equatable()
+                    }
+                    if store.inbox.available {
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.3))
+                            .frame(width: 30, height: 1)
+                            .padding(.vertical, 3)
+                        Button {
+                            Task { await store.showInbox() }
+                        } label: {
+                            Image(systemName: "tray.full")
+                                .font(.system(size: 20))
+                                .frame(width: 40, height: 40)
+                                .background(store.destination == .inbox ? Color.accentColor.opacity(0.16) : Color.clear,
+                                            in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(alignment: .topTrailing) {
+                                    if store.inbox.unreadCount > 0 {
+                                        Text(store.inbox.unreadCount > 99 ? "99+" : String(store.inbox.unreadCount))
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 4).padding(.vertical, 2)
+                                            .background(Color.accentColor, in: Capsule())
+                                            .offset(x: 7, y: -3)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.tr("任务收件箱", "Task Inbox"))
+                        .accessibilityLabel(L10n.tr("任务收件箱", "Task Inbox"))
+                        .accessibilityValue(L10n.tr("\(store.inbox.unreadCount) 条未读", "\(store.inbox.unreadCount) unread"))
+                        .accessibilityIdentifier("inbox.open")
                     }
                 }
                 .padding(.vertical, 4)

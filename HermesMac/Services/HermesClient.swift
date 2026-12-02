@@ -2,6 +2,7 @@ import Foundation
 import OSLog
 
 @MainActor final class HermesClient: HermesRPCExecuting {
+    private(set) var createSource = "dashboard"
     private let mutationLogger = Logger(subsystem: "com.hermes.mac", category: "SessionMutation")
     let baseURL: URL
     let service: String
@@ -297,7 +298,15 @@ import OSLog
                 self.disconnect(); self.onDisconnect?(error)
             }
         }
-        do { _ = try await execute(.capabilities) }
+        do {
+            _ = try await execute(.capabilities)
+            // Older services do not advertise creation surfaces; retain their existing label.
+            createSource = "dashboard"
+            if let contract = try? await execute(.describeSession),
+               contract["session_create"]["sources"].array.contains(.string("gui")) {
+                createSource = "gui"
+            }
+        }
         catch { disconnect(); throw ClientError(message: L10n.tr("WebSocket/协议连接失败：\(error.localizedDescription)。请核对 Hermes revision 与认证配置", "WebSocket/protocol connection failed: \(error.localizedDescription). Check your Hermes revision and authentication settings."), retryable: Self.isTransientConnectionError(error)) }
     }
     func disconnect() {

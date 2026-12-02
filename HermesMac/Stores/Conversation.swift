@@ -156,6 +156,10 @@ enum DeliveryStatus: Equatable {
     var queryingStatus = false
     var statusQueryResult: String?
     private(set) var recoverableMessageID: String?
+    // Inbox viewers never settle requests or mutate a run until explicitly continued.
+    var inboxResult = false
+    // Explicit continuation survives temporarily viewing the same session in Inbox.
+    var inboxContinued = false
     var readOnlyState: ReadOnlyReason?
     var readOnlyReason: String? {
         get { readOnlyState?.localizedMessage }

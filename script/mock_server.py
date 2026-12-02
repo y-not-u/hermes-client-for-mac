@@ -49,6 +49,9 @@ class Fixture:
         self.cancels = []
         self.models = {}
         self.fallbacks = {}
+        self.inbox_items = {}
+        self.create_sources = []
+        self.change_events = False
 
     async def control(self, request):
         body = await request.json()
@@ -60,6 +63,18 @@ class Fixture:
         elif action == 'configure':
             await self.display.control(body)
             self.native = body.get('native', self.native)
+            self.create_sources = body.get('create_sources', self.create_sources)
+            self.change_events = body.get('change_events', self.change_events)
+            if 'inbox_items' in body:
+                self.inbox_items = body['inbox_items']
+                for profile, items in self.inbox_items.items():
+                    for item in items:
+                        sid = item['session_id']
+                        self.sessions[sid] = {'stored_session_id': sid, 'session_id': 'runtime-' + sid,
+                            'profile': profile, 'running': item.get('running', False),
+                            'messages': [{'role': 'assistant', 'content': item.get('preview', '')}],
+                            'open_requests': [{'id': 'inbox-unknown', 'method': 'future.request'}]}
+
             self.create_delay = body.get('create_delay', self.create_delay)
             self.submit_delay = body.get('submit_delay', self.submit_delay)
             self.attachment_error = body.get('attachment_error', self.attachment_error)
@@ -108,6 +123,10 @@ class Fixture:
                 await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'session_id': session['session_id'], 'type': 'request.cancel',
                     'payload': {'id': body['id'], 'method': 'clarify', 'reason': body.get('reason', 'interrupted')}}})
+        elif action == 'global_event':
+            for ws in list(self.sockets):
+                await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
+                    'type': body.get('type', 'sessions.changed'), 'payload': body.get('payload', {})}})
         elif action == 'drop':
             for ws in list(self.sockets):
                 await ws.close()
@@ -245,7 +264,16 @@ class Fixture:
         if method.startswith('display.'):
             await self.display.rpc(ws, frame)
             return
-        if method == 'model.options':
+        if method == 'session.describe':
+            result = {'session_create': {'sources': self.create_sources}}
+        elif method == 'inbox.list':
+            items = self.inbox_items.get(params['profile'], [])[:200]
+            result = {'items': items, 'unread_count': sum(bool(i.get('unread')) for i in items)}
+        elif method == 'inbox.read':
+            item = next(i for i in self.inbox_items.get(params['profile'], []) if i['session_id'] == params['session_id'])
+            item['unread'] = not params.get('read', True)
+            result = {'session_id': item['session_id'], 'unread': item['unread']}
+        elif method == 'model.options':
             session = next((s for s in self.sessions.values() if s['session_id'] == params.get('session_id')), {})
             global_model = self.models.get(params['profile'], {'model': 'default-' + params['profile'], 'provider': 'fixture'})
             result = {'provider': session.get('model_provider', global_model['provider']),
@@ -356,6 +384,8 @@ class Fixture:
         ws = web.WebSocketResponse(max_msg_size=48 * 1024 * 1024)
         await ws.prepare(request)
         self.sockets.add(ws)
+        await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
+            'type': 'gateway.ready', 'payload': {'change_events': self.change_events}}})
         tasks = set()
         try:
             async for message in ws:
