@@ -87,8 +87,16 @@ import AppKit
         XCTAssertTrue(editor.registeredDraggedTypes.contains(.fileURL))
         pasteboard.clearContents()
         XCTAssertTrue(pasteboard.writeObjects([zip as NSURL, directory as NSURL]))
-        XCTAssertFalse(editor.performDragOperation(drag))
-        XCTAssertTrue(error?.contains(L10n.tr("文件夹", "folder")) == true)
+        for language in [ResolvedLanguage.zhHans, .en] {
+            L10n.withLanguage(language) {
+                error = nil
+                XCTAssertFalse(editor.performDragOperation(drag))
+                XCTAssertEqual(error, L10n.tr(
+                    "暂不支持添加文件夹：\(directory.lastPathComponent)",
+                    "Folders cannot be attached: \(directory.lastPathComponent)"
+                ))
+            }
+        }
         XCTAssertEqual(received.count, 1)
         XCTAssertEqual(editor.string, "文字草稿")
     }
@@ -303,7 +311,7 @@ import AppKit
     let draggingDestinationWindow: NSWindow? = nil
     let draggingLocation = NSPoint.zero
     let draggedImageLocation = NSPoint.zero
-    let draggedImage: NSImage? = nil
+    nonisolated var draggedImage: NSImage? { nil }
     let draggingSource: Any? = nil
     let draggingSequenceNumber = 0
     var draggingFormation: NSDraggingFormation = .default

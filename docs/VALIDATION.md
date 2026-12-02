@@ -347,6 +347,12 @@ HERMES_LIVE_SERVER='<自行填写已授权服务地址>' HERMES_LIVE_CHAT=1 swif
 - `./script/test.sh`：153 项，152 通过、1 项 opt-in live test 跳过、0 失败。日志 `/tmp/hermes-resize-full.log`。`./script/build_and_run.sh --verify`：Debug 签名构建、开发版启动与进程检查通过，构建日志 `/tmp/hermes-mac-build.log`。`git diff --check` 通过。
 - 尚未对用户原始长会话做人工连续拖动或帧率采样；原生文本仍需随实际宽度重新换行。人工验收可在 Hermes Dev 连续拖动窗口边缘，再分别检查上翻阅读、正在生成回复及打开电脑时的缩放体验。
 
+## 2026-12-02 拖放测试的语言兼容性
+
+- 修复英文 CI 下文件夹拒绝测试将 `Folders` 与小写 `folder` 匹配而失败的问题；同一次测试分别切换简体中文和英文，验证完整拒绝提示及附件、草稿保持不变。
+- 测试替身的 `draggedImage` 改为返回 `nil` 的 `nonisolated` 计算属性，满足 `NSDraggingInfo` 的非隔离要求。
+- `./script/test.sh`：196 项，1 项跳过、0 失败；构建日志无 warning/error。`git diff --check` 通过。未进行新的 Finder 人工拖放验证。
+
 ## 2026-11-27 从 Finder 拖放文件到输入框
 
 - `ComposerAttachmentTests` 模拟 Finder 拖放。验证输入框注册文件拖放类型，ZIP 同时带路径文字时仍添加为附件，保留草稿文字，禁用输入框时拒收文件，文件与文件夹混拖时整批拒绝。
