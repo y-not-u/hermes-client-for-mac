@@ -36,7 +36,7 @@ struct InboxView: View {
                 if store.inbox.loading && !store.inbox.loaded {
                     ProgressView(L10n.tr("正在加载收件箱…", "Loading inbox…")).padding()
                 } else if !store.inbox.available && store.inbox.loaded {
-                    Text(L10n.tr("此服务不支持任务收件箱", "Task Inbox is unavailable on this server"))
+                    Text(L10n.tr("当前连接未提供收件箱接口，请检查是否连接到 Gateway 服务地址。", "This connection does not expose the inbox API. Check that the address belongs to a Gateway listener."))
                         .foregroundStyle(.secondary).padding()
                 } else if store.inbox.items.isEmpty && store.inbox.error == nil {
                     ContentUnavailableView(L10n.tr("暂无结果", "No results yet"), systemImage: "tray",

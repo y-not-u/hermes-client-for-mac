@@ -81,6 +81,8 @@ import XCTest
         let unsupported = Task { await store.refresh() }; await wait(rpc, 3)
         rpc.pending[2].resume(throwing: ClientError(message: "unknown method", rpcCode: -32601)); await unsupported.value
         XCTAssertFalse(store.available); XCTAssertTrue(store.items.isEmpty)
+        XCTAssertTrue(store.error?.contains("inbox.list") == true)
+        XCTAssertTrue(store.error?.contains("-32601") == true)
         let recover = Task { await store.refresh() }; await wait(rpc, 4)
         rpc.pending[3].resume(returning: list(count: 500)); await recover.value
         XCTAssertTrue(store.available); XCTAssertEqual(store.items.count, 200)

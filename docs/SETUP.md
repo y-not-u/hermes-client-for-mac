@@ -55,6 +55,12 @@ HTTP 局域网直连不加密凭据和聊天。若网络不能充分信任，请
 
 非 loopback 服务必须配置官方认证 provider；该 revision 的 `--insecure` 是弃用且无效的开关，不能用它绕过认证。也可使用官方 `hermes dashboard register` 配置 Nous OAuth，客户端仍走同一 native_pkce 流程。
 
+## 任务收件箱需要 Gateway 入口
+
+独立 `hermes serve` / dashboard 的 `/api/ws` 可能只提供旧方法表，普通聊天可用，但没有 `inbox.list` / `inbox.read`。任务收件箱要求 Gateway 持有的 listener；其 WebSocket 初始 `gateway.ready.payload.session_authority` 应为 `true`。仅核对版本号、`gateway_running=true` 或修改 `source=gui` 不能证明当前连接到达 Gateway。
+
+若当前连接返回 `-32601`，而独立 Gateway 测试成功，应对照两次请求的地址和 profile。将 Mac 服务地址或反向代理上游配置为经过认证的 Gateway listener；确认该入口也支持 REST 和原生登录后再切换。不要为同一 profile 另起竞争的 Gateway，或通过关闭认证解决。具体启动与监听参数以部署版本的 `hermes webapp --help` 为准。
+
 ## 排查
 
 - “测试连接”只证明 `/api/status` 返回 JSON；真正连接还需要受保护 REST、WebSocket 和 `client.capabilities`。

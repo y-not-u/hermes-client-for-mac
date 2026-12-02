@@ -4,6 +4,7 @@ import OSLog
 @MainActor final class HermesClient: HermesRPCExecuting {
     private(set) var createSource = "dashboard"
     private let mutationLogger = Logger(subsystem: "com.hermes.mac", category: "SessionMutation")
+    private let connectionLogger = Logger(subsystem: "com.hermes.mac", category: "Inbox")
     let baseURL: URL
     let service: String
     private var credentials: Credentials
@@ -384,9 +385,20 @@ import OSLog
         guard case .object(var fields) = raw else { return }
         fields["_receivedOrdinal"] = .number(ordinal)
         let frame = JSON.object(fields)
+        if frame["method"].string == "event", frame["params"]["type"].string == "gateway.ready" {
+            let payload = frame["params"]["payload"]
+            connectionLogger.notice("gateway.ready: session_authority=\(payload["session_authority"].bool), change_events=\(payload["change_events"].bool)")
+        }
         let id = frame["id"].string
         if !id.isEmpty && frame["method"].string.isEmpty {
-            if frame["error"] != .null { finish(id, .failure(ClientError(message: frame["error"]["message"].string, rpcCode: Int(frame["error"]["code"].number)))) }
+            if frame["error"] != .null {
+                let code = Int(frame["error"]["code"].number)
+                if code == -32601 {
+                    let authorityUnknown = frame["error"]["data"]["reason"].string == "unknown_method"
+                    connectionLogger.notice("RPC -32601: authority_unknown_method_reason=\(authorityUnknown)")
+                }
+                finish(id, .failure(ClientError(message: frame["error"]["message"].string, rpcCode: code)))
+            }
             else {
                 var result = frame["result"]
                 if case .object(var object) = result { object["_responseOrdinal"] = .number(ordinal); result = .object(object) }

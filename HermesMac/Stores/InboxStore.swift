@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 struct InboxItem: Identifiable, Equatable {
     let id: String
@@ -23,6 +24,7 @@ struct InboxItem: Identifiable, Equatable {
 
 /// Only the active service/profile's newest 200 results are retained.
 @MainActor @Observable final class InboxStore {
+    private let logger = Logger(subsystem: "com.hermes.mac", category: "Inbox")
     private(set) var items: [InboxItem] = []
     private(set) var available = false
     private(set) var loaded = false
@@ -91,7 +93,9 @@ struct InboxItem: Identifiable, Equatable {
             followup = false
             let revision = writeRevision
             do {
+                logger.notice("inbox.list started")
                 let response = try await client.execute(.inboxList(profile: profile))
+                logger.notice("inbox.list completed, items=\(response["items"].array.count)")
                 guard epoch == origin, !Task.isCancelled else { return }
                 var seen: Set<String> = []
                 items = response["items"].array.prefix(200).map(InboxItem.init).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }.map { item in
@@ -109,9 +113,11 @@ struct InboxItem: Identifiable, Equatable {
                 pending = pending.filter { live.contains($0.key) || writing.contains($0.key) }
                 available = true; loaded = true; error = nil
             } catch {
+                logger.notice("inbox.list failed, rpcCode=\((error as? ClientError)?.rpcCode ?? 0)")
                 guard epoch == origin, !Task.isCancelled else { return }
                 if (error as? ClientError)?.rpcCode == -32601 {
-                    available = false; loaded = true; items = []; pending = [:]; self.error = nil
+                    available = false; loaded = true; items = []; pending = [:]
+                    self.error = L10n.tr("当前连接未识别 inbox.list（-32601）：\(error.localizedDescription)", "This connection did not recognize inbox.list (-32601): \(error.localizedDescription)")
                 } else {
                     // Only an explicit method-not-found response hides the entry.
                     // Keep initial transient failures reachable through Retry.
