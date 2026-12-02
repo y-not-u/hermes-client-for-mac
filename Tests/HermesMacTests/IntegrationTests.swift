@@ -327,7 +327,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.removeSession(row, archive: true, profile: "a", service: client.service)
         XCTAssertEqual(store.selectedSession, row.id)
         XCTAssertTrue(store.sessions["a", default: []].contains { $0.id == row.id })
-        XCTAssertTrue(store.error?.contains(L10n.tr("刷新后重试", "refresh and try again")) == true)
+        XCTAssertTrue(store.error?.contains(L10n.tr("刷新后重试", "Refresh and try again")) == true)
         let stats = try await fixture(["action": .string("stats")])
         XCTAssertEqual(stats["session_writes"].array.count, 1)
     }
@@ -562,7 +562,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.connect()
         XCTAssertFalse(store.connected)
         XCTAssertTrue(store.connecting)
-        XCTAssertEqual(store.connection, "等待自动重连…")
+        XCTAssertEqual(store.connection, L10n.tr("等待自动重连…", "Waiting to reconnect…"))
         try await eventually { store.connected && store.selectedProfile == "b" }
         XCTAssertEqual(store.draft, "saved draft")
         XCTAssertNil(store.error)
@@ -673,7 +673,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.send()
         XCTAssertTrue(second.generating)
         await sending.value
-        XCTAssertEqual(first.messages.last?.deliveryStatus, "已提交补充，等待执行边界")
+        XCTAssertEqual(first.messages.last?.deliveryStatus, L10n.tr("已提交补充，等待执行边界", "Guidance submitted, waiting for next step"))
         XCTAssertEqual(second.messages.filter { $0.role == "user" }.map(\.text), ["second question", "second next turn"])
     }
 
@@ -812,7 +812,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertFalse(request.isComplete)
         // An incomplete card never submits.
         await store.submitClarify(request, conversation: conversation)
-        XCTAssertEqual(conversation.clarifyErrors[request.id], "还有问题没有回答")
+        XCTAssertEqual(conversation.clarifyErrors[request.id], L10n.tr("还有问题没有回答", "Some questions are still unanswered"))
         XCTAssertEqual(conversation.clarifyRequests.map(\.id), ["srq-clarify"])
 
         // The server marks the first choice "(Recommended)"; picking it must strip the label.

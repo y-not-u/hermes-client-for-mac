@@ -351,7 +351,8 @@ HERMES_LIVE_SERVER='<自行填写已授权服务地址>' HERMES_LIVE_CHAT=1 swif
 
 - 修复英文 CI 下文件夹拒绝测试将 `Folders` 与小写 `folder` 匹配而失败的问题；同一次测试分别切换简体中文和英文，验证完整拒绝提示及附件、草稿保持不变。
 - 测试替身的 `draggedImage` 改为返回 `nil` 的 `nonisolated` 计算属性，满足 `NSDraggingInfo` 的非隔离要求。
-- `./script/test.sh`：196 项，1 项跳过、0 失败；构建日志无 warning/error。`git diff --check` 通过。未进行新的 Finder 人工拖放验证。
+- 一并修复集成测试中补充状态、重连状态、未答问题提示的中文硬编码，以及英文 `Refresh and try again` 的大小写匹配。
+- `./script/test.sh`：196 项，1 项跳过、0 失败；另临时将共享语言存储初始化为英文后运行完整测试，同为 196 项、1 项跳过、0 失败，验证后恢复生产代码。日志 `/tmp/hermes-localization-tests.log`、`/tmp/hermes-english-tests.log`。`git diff --check` 通过。未进行新的 Finder 人工拖放验证。
 
 ## 2026-11-27 从 Finder 拖放文件到输入框
 
