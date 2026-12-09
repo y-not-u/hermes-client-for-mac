@@ -1252,4 +1252,75 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(store.modelSettingsCatalog?.provider, "other")
     }
 
+    func testCanonicalRuntimeDescribeNegotiatesGUIAndOmitsCloseOnDisconnect() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture([
+            "action": .string("configure"),
+            "runtime_describe": .bool(true),
+            "session_describe_error": .bool(true),
+            "strict_create_params": .bool(true),
+            "create_sources": .array([.string("cli"), .string("tui"), .string("gui")]),
+            "create_parameters": .object(["profile": .object([:]), "source": .object([:])])
+        ])
+        await store.connect()
+        XCTAssertEqual(client.createSource, "gui")
+        XCTAssertNil(client.createCloseOnDisconnect)
+
+        store.draft = "canonical create"
+        await store.send()
+        XCTAssertNil(store.error)
+        XCTAssertNotNil(store.current)
+
+        let report = try await fixture(["action": .string("stats")])
+        let createReq = report["requests"].array.first { $0["method"].string == "session.create" }
+        XCTAssertEqual(createReq?["params"]["source"], .string("gui"))
+        XCTAssertEqual(createReq?["params"]["close_on_disconnect"], .null)
+    }
+
+    func testLegacySessionDescribeFallbackSendsGUIAndCloseOnDisconnectFalse() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture([
+            "action": .string("configure"),
+            "runtime_describe": .bool(false),
+            "session_describe_error": .bool(false),
+            "create_sources": .array([.string("gui")])
+        ])
+        await store.connect()
+        XCTAssertEqual(client.createSource, "gui")
+        XCTAssertEqual(client.createCloseOnDisconnect, false)
+
+        store.draft = "legacy describe create"
+        await store.send()
+        XCTAssertNil(store.error)
+
+        let report = try await fixture(["action": .string("stats")])
+        let createReq = report["requests"].array.first { $0["method"].string == "session.create" }
+        XCTAssertEqual(createReq?["params"]["source"], .string("gui"))
+        XCTAssertEqual(createReq?["params"]["close_on_disconnect"], .bool(false))
+    }
+
+    func testVeryOldServerWithoutDescribeFallsBackToDashboardAndCloseOnDisconnectFalse() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture([
+            "action": .string("configure"),
+            "runtime_describe": .bool(false),
+            "session_describe_error": .bool(true)
+        ])
+        await store.connect()
+        XCTAssertEqual(client.createSource, "dashboard")
+        XCTAssertEqual(client.createCloseOnDisconnect, false)
+
+        store.draft = "very old create"
+        await store.send()
+        XCTAssertNil(store.error)
+
+        let report = try await fixture(["action": .string("stats")])
+        let createReq = report["requests"].array.first { $0["method"].string == "session.create" }
+        XCTAssertEqual(createReq?["params"]["source"], .string("dashboard"))
+        XCTAssertEqual(createReq?["params"]["close_on_disconnect"], .bool(false))
+    }
+
 }

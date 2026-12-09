@@ -152,4 +152,21 @@ import XCTest
         XCTAssertEqual(models.catalogs[context]?.provider, "provider")
         XCTAssertFalse(models.loading.contains(context))
     }
+
+    func testCreateSessionRequestOmitsCloseOnDisconnectWhenNil() {
+        let omitted = HermesRPCRequest.createSession(profile: "a", source: "gui", closeOnDisconnect: nil)
+        XCTAssertEqual(omitted.method, "session.create")
+        XCTAssertEqual(omitted.params, ["profile": .string("a"), "source": .string("gui")])
+        XCTAssertNil(omitted.params["close_on_disconnect"])
+
+        let included = HermesRPCRequest.createSession(profile: "a", source: "gui", closeOnDisconnect: false)
+        XCTAssertEqual(included.params, [
+            "profile": .string("a"),
+            "source": .string("gui"),
+            "close_on_disconnect": .bool(false)
+        ])
+
+        XCTAssertEqual(HermesRPCRequest.describeRuntime.method, "runtime.describe")
+        XCTAssertEqual(HermesRPCRequest.describeRuntime.params, [:])
+    }
 }

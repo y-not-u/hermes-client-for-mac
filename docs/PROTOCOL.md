@@ -46,8 +46,8 @@
 
 | 方法 | 参数与行为 |
 | --- | --- |
-| `session.describe` | 无参数；协商 `session_create.sources`，包含 `gui` 时选择它；旧版未提供时保留 `dashboard` |
-| `session.create` | `profile`, 协商后的 `source=gui`（旧版 `dashboard`）, `close_on_disconnect=false` |
+| `runtime.describe` / `session.describe` | 无参数；优先调用 `runtime.describe`，失败时回退 `session.describe`（均失败保留 `source=dashboard` 与 `close_on_disconnect=false`）。`session_create.sources` 包含 `gui` 时选择 `gui`；`runtime.describe` 或返回非空 `session_create.parameters` 的 `session.describe` 中若未包含 `close_on_disconnect`，则新建会话时省略该字段 |
+| `session.create` | `profile`, 协商后的 `source=gui`（旧版 `dashboard`）, 仅在服务端能力包含 `close_on_disconnect` 或未提供参数契约的旧版服务上传 `close_on_disconnect=false` |
 | `inbox.list` | `profile`, `limit=200`；当前 profile 最新定时任务结果与 `unread_count` |
 | `inbox.read` | `profile`, 持久 `session_id`, `read`；返回 `session_id`, `unread` |
 | `session.resume` | `profile`, 持久 `session_id`, `omit_messages=true`；只获取运行状态、inflight 和待处理请求，不传输完整历史 |
@@ -80,7 +80,7 @@
 
 参考 [Wave 的 gateway client](https://github.com/RenanQueiroz/wave-for-hermes/blob/main/src/services/gateway/gateway-client.ts) 的 metadata-only resume，以及 [官方 REST 历史分页接口](https://github.com/NousResearch/hermes-agent/blob/c57331677d7fc46298a7159cf3a650853f0966c5/hermes_cli/web_routers/sessions.py)。不通过扩大 WebSocket 消息上限来掩盖完整历史传输问题。
 
-切换服务会断开旧连接并丢弃运行时映射，但 `close_on_disconnect=false` 不要求服务端停止任务。UserDefaults 中的草稿、选中会话和 profile 顺序按服务隔离；Keychain 中凭据同样按规范化地址隔离。没有导出或复制服务端配置、记忆、数据库的功能。
+切换服务会断开旧连接并丢弃运行时映射，但仅在服务端支持时传 `close_on_disconnect=false`，不要求服务端停止任务。UserDefaults 中的草稿、选中会话和 profile 顺序按服务隔离；Keychain 中凭据同样按规范化地址隔离。没有导出或复制服务端配置、记忆、数据库的功能。
 
 ## 回答中的远程图片与文件
 

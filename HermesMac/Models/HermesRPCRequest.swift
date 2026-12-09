@@ -14,10 +14,11 @@ enum HermesRPCRequest {
     }
 
     case capabilities
+    case describeRuntime
     case describeSession
     case inboxList(profile: String)
     case inboxRead(profile: String, sessionID: String, read: Bool)
-    case createSession(profile: String, source: String = "dashboard")
+    case createSession(profile: String, source: String = "dashboard", closeOnDisconnect: Bool? = false)
     case resumeSession(profile: String, sessionID: String)
     case modelOptions(profile: String, runtimeID: String?, refresh: Bool)
     case setModel(profile: String, runtimeID: String, choice: ModelChoice, confirmed: Bool)
@@ -31,6 +32,7 @@ enum HermesRPCRequest {
     var method: String {
         switch self {
         case .capabilities: return "client.capabilities"
+        case .describeRuntime: return "runtime.describe"
         case .describeSession: return "session.describe"
         case .inboxList: return "inbox.list"
         case .inboxRead: return "inbox.read"
@@ -55,9 +57,11 @@ enum HermesRPCRequest {
             return ["profile": .string(profile), "session_id": .string(sessionID), "read": .bool(read)]
         case .capabilities:
             return ["server_requests": .bool(true)]
-        case .describeSession: return [:]
-        case .createSession(let profile, let source):
-            return ["profile": .string(profile), "source": .string(source), "close_on_disconnect": .bool(false)]
+        case .describeRuntime, .describeSession: return [:]
+        case .createSession(let profile, let source, let closeOnDisconnect):
+            var params: [String: JSON] = ["profile": .string(profile), "source": .string(source)]
+            if let closeOnDisconnect { params["close_on_disconnect"] = .bool(closeOnDisconnect) }
+            return params
         case .resumeSession(let profile, let sessionID):
             return ["profile": .string(profile), "session_id": .string(sessionID), "omit_messages": .bool(true)]
         case .modelOptions(let profile, let runtimeID, let refresh):

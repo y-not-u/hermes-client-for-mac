@@ -51,6 +51,10 @@ class Fixture:
         self.fallbacks = {}
         self.inbox_items = {}
         self.create_sources = []
+        self.create_parameters = None
+        self.runtime_describe = False
+        self.session_describe_error = False
+        self.strict_create_params = False
         self.change_events = False
 
     async def control(self, request):
@@ -64,6 +68,9 @@ class Fixture:
             await self.display.control(body)
             self.native = body.get('native', self.native)
             self.create_sources = body.get('create_sources', self.create_sources)
+            for key in ('create_parameters', 'runtime_describe', 'session_describe_error', 'strict_create_params'):
+                if key in body:
+                    setattr(self, key, body[key])
             self.change_events = body.get('change_events', self.change_events)
             if 'inbox_items' in body:
                 self.inbox_items = body['inbox_items']
@@ -264,8 +271,22 @@ class Fixture:
         if method.startswith('display.'):
             await self.display.rpc(ws, frame)
             return
-        if method == 'session.describe':
-            result = {'session_create': {'sources': self.create_sources}}
+        if method == 'runtime.describe':
+            if not self.runtime_describe:
+                await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': -32601, 'message': 'method not found'}})
+                return
+            session_create = {'sources': self.create_sources}
+            if self.create_parameters is not None:
+                session_create['parameters'] = self.create_parameters
+            result = {'session_create': session_create}
+        elif method == 'session.describe':
+            if self.session_describe_error:
+                await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': -32601, 'message': 'method not found'}})
+                return
+            session_create = {'sources': self.create_sources}
+            if self.create_parameters is not None:
+                session_create['parameters'] = self.create_parameters
+            result = {'session_create': session_create}
         elif method == 'inbox.list':
             items = self.inbox_items.get(params['profile'], [])[:200]
             result = {'items': items, 'unread_count': sum(bool(i.get('unread')) for i in items)}
@@ -300,6 +321,17 @@ class Fixture:
             else:
                 self.models[params['profile']] = {'model': words[0], 'provider': provider}
         elif method == 'session.create':
+            if self.strict_create_params:
+                allowed_sources = set(self.create_sources or ('cli', 'tui', 'gui', 'acp', 'tool', 'oneshot'))
+                if isinstance(self.create_parameters, dict):
+                    allowed_keys = set(self.create_parameters.keys())
+                elif isinstance(self.create_parameters, list):
+                    allowed_keys = set(self.create_parameters)
+                else:
+                    allowed_keys = {'profile', 'source'}
+                if params.get('source') not in allowed_sources or not set(params.keys()).issubset(allowed_keys):
+                    await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': 4001, 'message': 'invalid_params'}})
+                    return
             self.counter += 1
             sid = f"stored-{self.counter}"
             result = {'stored_session_id': sid, 'session_id': f"runtime-{self.counter}",

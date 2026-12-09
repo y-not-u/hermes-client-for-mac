@@ -3,6 +3,7 @@ import OSLog
 
 @MainActor final class HermesClient: HermesRPCExecuting {
     private(set) var createSource = "dashboard"
+    private(set) var createCloseOnDisconnect: Bool? = false
     private let mutationLogger = Logger(subsystem: "com.hermes.mac", category: "SessionMutation")
     private let connectionLogger = Logger(subsystem: "com.hermes.mac", category: "Inbox")
     let baseURL: URL
@@ -301,14 +302,30 @@ import OSLog
         }
         do {
             _ = try await execute(.capabilities)
-            // Older services do not advertise creation surfaces; retain their existing label.
+            // Older services do not advertise creation surfaces or parameter schemas; retain legacy defaults.
             createSource = "dashboard"
-            if let contract = try? await execute(.describeSession),
-               contract["session_create"]["sources"].array.contains(.string("gui")) {
-                createSource = "gui"
+            createCloseOnDisconnect = false
+            if let contract = try? await execute(.describeRuntime) {
+                applySessionCreateContract(contract, omitCloseOnDisconnectIfParametersMissing: true)
+            } else if let contract = try? await execute(.describeSession) {
+                applySessionCreateContract(contract, omitCloseOnDisconnectIfParametersMissing: false)
             }
         }
         catch { disconnect(); throw ClientError(message: L10n.tr("WebSocket/协议连接失败：\(error.localizedDescription)。请核对 Hermes revision 与认证配置", "WebSocket/protocol connection failed: \(error.localizedDescription). Check your Hermes revision and authentication settings."), retryable: Self.isTransientConnectionError(error)) }
+    }
+    private func applySessionCreateContract(_ contract: JSON, omitCloseOnDisconnectIfParametersMissing: Bool) {
+        let create = contract["session_create"]
+        if create["sources"].array.contains(.string("gui")) {
+            createSource = "gui"
+        }
+        switch create["parameters"] {
+        case .object(let dict) where !dict.isEmpty:
+            createCloseOnDisconnect = dict["close_on_disconnect"] != nil ? false : nil
+        case .array(let items) where !items.isEmpty:
+            createCloseOnDisconnect = items.contains(.string("close_on_disconnect")) ? false : nil
+        default:
+            createCloseOnDisconnect = omitCloseOnDisconnectIfParametersMissing ? nil : false
+        }
     }
     func disconnect() {
         reader?.cancel(); reader = nil; socket?.cancel(with: .goingAway, reason: nil); socket = nil

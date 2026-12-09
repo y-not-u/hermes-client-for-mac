@@ -354,7 +354,7 @@ enum ConnectionStatus: Equatable {
             let c: Conversation
             if let current { c = current }
             else {
-                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource))
+                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource, closeOnDisconnect: client.createCloseOnDisconnect))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
                 guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
@@ -831,7 +831,7 @@ enum ConnectionStatus: Equatable {
             var c: Conversation
             if let current { c = current }
             else {
-                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource))
+                let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource, closeOnDisconnect: client.createCloseOnDisconnect))
                 guard epoch == generation else { return }
                 let id = snapshot["stored_session_id"].string
                 guard !id.isEmpty else { throw ClientError(message: L10n.tr("服务未返回持久会话 ID，请升级 Hermes", "Server did not return a persistent session ID. Please upgrade Hermes.")) }
