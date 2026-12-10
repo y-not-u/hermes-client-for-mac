@@ -989,6 +989,92 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(request.questions.map(\.qid), ["q0", "q1", "q2"])
     }
 
+    func testSecretRequestIsAnsweredCancelledWithdrawnAndReplayed() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "setup skill"
+        await store.send()
+        let conversation = try XCTUnwrap(store.current)
+
+        // 1. Live secret request submission sends {value: "<secret>"} and clears the card.
+        _ = try await fixture([
+            "action": .string("secret"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-secret-submit"),
+            "env_var": .string("OPENAI_API_KEY"),
+            "prompt": .string("Enter OpenAI API key")
+        ])
+        try await eventually { conversation.secretRequests.count == 1 }
+        let request = try XCTUnwrap(conversation.secretRequests.first)
+        XCTAssertEqual(request.id, "srq-secret-submit")
+        XCTAssertEqual(request.envVar, "OPENAI_API_KEY")
+        XCTAssertEqual(request.prompt, "Enter OpenAI API key")
+        XCTAssertNil(conversation.error)
+        XCTAssertTrue(store.profileApproval("a"))
+
+        // Empty value is rejected locally without sending.
+        let emptySubmitted = await store.submitSecret(request, value: "", conversation: conversation)
+        XCTAssertFalse(emptySubmitted)
+        XCTAssertEqual(conversation.secretRequests.map(\.id), ["srq-secret-submit"])
+
+        let submitted = await store.submitSecret(request, value: "sk-test-123", conversation: conversation)
+        XCTAssertTrue(submitted)
+        XCTAssertTrue(conversation.secretRequests.isEmpty)
+        XCTAssertNil(conversation.secretErrors[request.id])
+
+        var stats = try await fixture(["action": .string("stats")])
+        let submitResponse = try XCTUnwrap(stats["responses"].array.first { $0["id"].string == "srq-secret-submit" })
+        XCTAssertEqual(submitResponse["result"]["value"].string, "sk-test-123")
+        XCTAssertTrue(stats["secret_open"].array.isEmpty)
+
+        // 2. Skip/cancel sends {value: ""} so the server skips saving cleanly.
+        _ = try await fixture([
+            "action": .string("secret"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-secret-cancel"),
+            "env_var": .string("GH_TOKEN"),
+            "prompt": .string("Enter GitHub token")
+        ])
+        try await eventually { conversation.secretRequests.count == 1 }
+        let cancelReq = try XCTUnwrap(conversation.secretRequests.first)
+        await store.cancelSecret(cancelReq, conversation: conversation)
+        XCTAssertTrue(conversation.secretRequests.isEmpty)
+        stats = try await fixture(["action": .string("stats")])
+        let cancelResponse = try XCTUnwrap(stats["responses"].array.first { $0["id"].string == "srq-secret-cancel" })
+        XCTAssertEqual(cancelResponse["result"]["value"].string, "")
+
+        // 3. Server-side withdrawal via request.cancel removes the card.
+        _ = try await fixture([
+            "action": .string("secret"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-secret-withdrawn"),
+            "env_var": .string("BRAVE_API_KEY"),
+            "prompt": .string("Enter Brave key")
+        ])
+        try await eventually { conversation.secretRequests.count == 1 }
+        _ = try await fixture([
+            "action": .string("cancel_request"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-secret-withdrawn"),
+            "method": .string("secret"),
+            "reason": .string("timeout")
+        ])
+        try await eventually { conversation.secretRequests.isEmpty }
+
+        // 4. Resume replays an open secret request through open_requests without rejecting it.
+        _ = try await fixture([
+            "action": .string("configure"),
+            "secret_prompt": .object(["env_var": .string("STRIPE_KEY"), "prompt": .string("Enter Stripe key")])
+        ])
+        conversation.runtimeID = nil
+        await store.openSession(conversation.key.storedID)
+        try await eventually { !conversation.secretRequests.isEmpty }
+        let replayed = try XCTUnwrap(conversation.secretRequests.first)
+        XCTAssertEqual(replayed.id, "srq-secret-resume")
+        XCTAssertEqual(replayed.envVar, "STRIPE_KEY")
+        XCTAssertNil(conversation.error)
+    }
+
     func testLateCreateResponseRemainsOwnedByOriginalProfile() async throws {
         let (store, client, defaults, name) = try await prepare()
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }

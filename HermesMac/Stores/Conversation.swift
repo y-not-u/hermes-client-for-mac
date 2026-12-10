@@ -151,6 +151,9 @@ enum DeliveryStatus: Equatable {
     var clarifyRequests: [ClarifyRequest] = []
     var submittingClarify: Set<String> = []
     var clarifyErrors: [String: String] = [:]
+    var secretRequests: [SecretRequest] = []
+    var submittingSecrets: Set<String> = []
+    var secretErrors: [String: String] = [:]
     var generating = false
     var uncertain = false
     var queryingStatus = false
@@ -255,6 +258,17 @@ enum DeliveryStatus: Equatable {
         let liveClarify = Set(clarifyRequests.map(\.id))
         submittingClarify.formIntersection(liveClarify)
         clarifyErrors = clarifyErrors.filter { liveClarify.contains($0.key) }
+        var replayedSecrets: [SecretRequest] = []
+        for frame in json["open_requests"].array where frame["method"].string == "secret" {
+            guard let replayed = SecretRequest(frame),
+                  !replayedSecrets.contains(where: { $0.id == replayed.id }) else { continue }
+            replayedSecrets.append(replayed)
+        }
+        if json["open_requests"] == .null { replayedSecrets = secretRequests }
+        secretRequests = replayedSecrets
+        let liveSecrets = Set(secretRequests.map(\.id))
+        submittingSecrets.formIntersection(liveSecrets)
+        secretErrors = secretErrors.filter { liveSecrets.contains($0.key) }
         error = inflight["error"].string.isEmpty ? nil : inflight["error"].string
         if wasUncertain, let sent = previousMessages.last(where: { $0.role == "user" }), !messages.contains(where: { $0.role == "user" && $0.text == sent.text }) {
             messages = previousMessages
@@ -423,7 +437,7 @@ enum DeliveryStatus: Equatable {
                 }
             }
             streamID = nil; activityID = nil; generating = false; uncertain = false; unread = !visible
-            approvals = []; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
+            approvals = []; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; secretRequests = []; submittingSecrets = []; secretErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
         case "error": error = payload["message"].string; generating = false
         case "tool.start":
             let id = payload["tool_id"].string
@@ -456,6 +470,9 @@ enum DeliveryStatus: Equatable {
             clarifyRequests.removeAll { $0.id == id }
             submittingClarify.remove(id)
             clarifyErrors.removeValue(forKey: id)
+            secretRequests.removeAll { $0.id == id }
+            submittingSecrets.remove(id)
+            secretErrors.removeValue(forKey: id)
         default: break
         }
     }

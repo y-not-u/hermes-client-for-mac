@@ -46,6 +46,8 @@ class Fixture:
         self.model_delay = 0
         self.clarify_questions = None
         self.clarify_open = {}
+        self.secret_prompt = None
+        self.secret_open = {}
         self.cancels = []
         self.models = {}
         self.fallbacks = {}
@@ -110,6 +112,8 @@ class Fixture:
                     setattr(self, key, body[key])
             if 'clarify_questions' in body:
                 self.clarify_questions = body['clarify_questions']
+            if 'secret_prompt' in body:
+                self.secret_prompt = body['secret_prompt']
         elif action == 'clarify':
             # Deliver one server→client clarify request the way tui_gateway's server_requests.send does.
             stored = body['stored_id']
@@ -122,15 +126,25 @@ class Fixture:
                 frame['params']['answers'] = body['answers']
             for ws in list(self.sockets):
                 await ws.send_json(frame)
+        elif action == 'secret':
+            stored = body['stored_id']
+            session = self.sessions[stored]
+            request_id = body.get('id', 'srq-secret-%d' % (len(self.cancels) + len(self.secret_open) + 1))
+            self.secret_open[request_id] = {'stored_id': stored, 'env_var': body.get('env_var', ''), 'prompt': body.get('prompt', '')}
+            frame = {'jsonrpc': '2.0', 'id': request_id, 'method': 'secret',
+                     'params': {'session_id': session['session_id'], 'env_var': body.get('env_var', ''), 'prompt': body.get('prompt', '')}}
+            for ws in list(self.sockets):
+                await ws.send_json(frame)
         elif action == 'cancel_request':
             stored = body['stored_id']
             session = self.sessions[stored]
             self.clarify_open.pop(body['id'], None)
+            self.secret_open.pop(body['id'], None)
             self.cancels.append({'id': body['id'], 'reason': body.get('reason', 'interrupted')})
             for ws in list(self.sockets):
                 await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'session_id': session['session_id'], 'type': 'request.cancel',
-                    'payload': {'id': body['id'], 'method': 'clarify', 'reason': body.get('reason', 'interrupted')}}})
+                    'payload': {'id': body['id'], 'method': body.get('method', 'clarify'), 'reason': body.get('reason', 'interrupted')}}})
         elif action == 'global_event':
             for ws in list(self.sockets):
                 await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
@@ -159,7 +173,7 @@ class Fixture:
             for ws in list(self.sockets):
                 await ws.send_json(frame)
         return web.json_response({'requests': self.requests, 'responses': self.responses, 'history_reads': self.history_reads, 'session_reads': self.session_reads, 'session_writes': self.session_writes,
-            'refreshes': self.refreshes, 'tickets': self.tickets, 'cancels': self.cancels, 'clarify_open': list(self.clarify_open), **self.display.report()})
+            'refreshes': self.refreshes, 'tickets': self.tickets, 'cancels': self.cancels, 'clarify_open': list(self.clarify_open), 'secret_open': list(self.secret_open), **self.display.report()})
 
     async def rest(self, request):
         path = request.path
@@ -265,6 +279,8 @@ class Fixture:
             self.responses.append(frame)
             if isinstance(frame.get('id'), str) and frame['id'] in self.clarify_open:
                 self.clarify_open.pop(frame['id'], None)
+            if isinstance(frame.get('id'), str) and frame['id'] in self.secret_open:
+                self.secret_open.pop(frame['id'], None)
             return
         params = frame.get('params', {})
         self.requests.append({'method': method, 'params': params})
@@ -366,6 +382,12 @@ class Fixture:
                 self.clarify_open[request_id] = {'stored_id': sid, 'questions': questions}
                 result.setdefault('open_requests', []).append({'id': request_id, 'method': 'clarify',
                     'params': {'session_id': result['session_id'], 'questions': questions}})
+            if self.secret_prompt:
+                self.secret_prompt, prompt = None, self.secret_prompt
+                request_id = 'srq-secret-resume'
+                self.secret_open[request_id] = {'stored_id': sid, **prompt}
+                result.setdefault('open_requests', []).append({'id': request_id, 'method': 'secret',
+                    'params': {'session_id': result['session_id'], **prompt}})
             if params.get('omit_messages'):
                 result['message_count'] = len(result['messages'])
                 result['messages'] = []

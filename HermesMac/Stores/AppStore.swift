@@ -147,6 +147,7 @@ enum ConnectionStatus: Equatable {
                   !c.generating, !c.uncertain, !c.loading, !c.queryingStatus, !c.unread,
                   c.recoverableMessageID == nil, c.approvals.isEmpty, c.submittingApprovals.isEmpty,
                   c.clarifyRequests.isEmpty, c.submittingClarify.isEmpty,
+                  c.secretRequests.isEmpty, c.submittingSecrets.isEmpty,
                   !sendingSessions.contains(key), !modelSwitching.contains(key.profile),
                   !sessionMutations.contains(key), modelConfirmation?.key != key,
                   !modelLoading.contains(ModelPickerContext(service: key.service, profile: key.profile, sessionID: key.storedID)) else { continue }
@@ -402,7 +403,7 @@ enum ConnectionStatus: Equatable {
         creatingSessions.values.contains(profile) || sendingSessions.contains { $0.profile == profile }
         || conversations.values.contains { $0.key.profile == profile && ($0.generating || $0.uncertain) }
     }
-    func profileApproval(_ profile: String) -> Bool { conversations.values.contains { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty) } }
+    func profileApproval(_ profile: String) -> Bool { conversations.values.contains { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty || !$0.secretRequests.isEmpty) } }
     func profileUnread(_ profile: String) -> Bool { conversations.values.contains { $0.key.profile == profile && $0.unread } }
 
     func profileStatusBadges() -> [String: ProfileStatusBadges] {
@@ -414,7 +415,7 @@ enum ConnectionStatus: Equatable {
             result[key.profile, default: ProfileStatusBadges()].isBusy = true
         }
         for conversation in conversations.values {
-            let hasApproval = !conversation.approvals.isEmpty || !conversation.clarifyRequests.isEmpty
+            let hasApproval = !conversation.approvals.isEmpty || !conversation.clarifyRequests.isEmpty || !conversation.secretRequests.isEmpty
             let isBusy = conversation.generating || conversation.uncertain
             let hasUnread = conversation.unread
             guard hasApproval || isBusy || hasUnread else { continue }
@@ -520,7 +521,7 @@ enum ConnectionStatus: Equatable {
         profiles = values.sorted { (order.firstIndex(of: $0.name) ?? Int.max, $0.name) < (order.firstIndex(of: $1.name) ?? Int.max, $1.name) }
         local.update(service) { $0.profileOrder = profiles.map(\.name) }
         let names = Set(profiles.map(\.name))
-        for c in conversations.values where !names.contains(c.key.profile) { c.generating = false; c.uncertain = false; c.readOnlyState = .profileDeleted; c.approvals = []; c.clarifyRequests = [] }
+        for c in conversations.values where !names.contains(c.key.profile) { c.generating = false; c.uncertain = false; c.readOnlyState = .profileDeleted; c.approvals = []; c.clarifyRequests = []; c.secretRequests = [] }
     }
     private func installCallbacks(_ client: HermesClient, epoch: UUID) {
         client.onFrame = { [weak self] frame in
@@ -557,7 +558,7 @@ enum ConnectionStatus: Equatable {
         navigation = UUID(); selectedProfile = profile; selectedSession = local.state(service).lastSession[profile]; search = ""
         draft = local.state(service).drafts[LocalState.draftKey(profile: profile, session: selectedSession)] ?? ""
         local.update(service) { $0.selectedProfile = profile }
-        if !preservingDestination, let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
+        if !preservingDestination, let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty || !$0.secretRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
         let origin = navigation
         inbox.configure(service: service, profile: profile, client: client, connected: connected, changeEvents: gatewayChangeEvents)
         // Inbox latency must not delay restoring the ordinary chat workspace.
@@ -732,12 +733,12 @@ enum ConnectionStatus: Equatable {
             c.snapshot(snapshot, history: history)
             if let historyError, c.error == nil { c.error = historyError }
             bind(c)
-            for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "approval" && request["method"].string != "clarify" {
+            for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "approval" && request["method"].string != "clarify" && request["method"].string != "secret" {
                 try? await client.respond(id: request["id"].string)
             }
         } catch {
             guard epoch == generation else { return }
-            c.runtimeID = nil; c.generating = false; c.uncertain = false; c.approvals = []; c.clarifyRequests = []
+            c.runtimeID = nil; c.generating = false; c.uncertain = false; c.approvals = []; c.clarifyRequests = []; c.secretRequests = []
             c.readOnlyState = .historyUnavailable(error.localizedDescription)
             if c.messages.isEmpty, let history { c.messages = history }
             if let historyError { c.error = historyError }
@@ -1121,6 +1122,52 @@ enum ConnectionStatus: Equatable {
             c.clarifyErrors[request.id] = L10n.tr("无法取消澄清请求：\(error.localizedDescription)", "Could not cancel clarification request: \(error.localizedDescription)")
         }
     }
+    /// Send a captured secret value back to the server (`{value: "<secret>"}`).
+    /// The value is never stored on the conversation or logged.
+    @discardableResult
+    func submitSecret(_ request: SecretRequest, value: String, conversation c: Conversation) async -> Bool {
+        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
+              c.secretRequests.contains(where: { $0.id == request.id }), !c.uncertain, connected,
+              !c.submittingSecrets.contains(request.id) else { return false }
+        guard !value.isEmpty else {
+            c.secretErrors[request.id] = L10n.tr("请输入密钥值", "Please enter a secret value")
+            return false
+        }
+        let epoch = generation
+        c.submittingSecrets.insert(request.id)
+        c.secretErrors.removeValue(forKey: request.id)
+        defer { c.submittingSecrets.remove(request.id); pruneConversationCache() }
+        do {
+            try await client.respond(id: request.id, result: .object(["value": .string(value)]))
+            guard epoch == generation else { return false }
+            c.secretRequests.removeAll { $0.id == request.id }
+            c.secretErrors.removeValue(forKey: request.id)
+            return true
+        } catch {
+            guard epoch == generation else { return false }
+            c.secretErrors[request.id] = L10n.tr("密钥提交失败：\(error.localizedDescription)", "Failed to submit secret: \(error.localizedDescription)")
+            return false
+        }
+    }
+    /// Skip/cancel a pending secret request (`{value: ""}` tells the server to skip saving).
+    func cancelSecret(_ request: SecretRequest, conversation c: Conversation) async {
+        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
+              c.secretRequests.contains(where: { $0.id == request.id }),
+              !c.submittingSecrets.contains(request.id) else { return }
+        let epoch = generation
+        c.submittingSecrets.insert(request.id)
+        c.secretErrors.removeValue(forKey: request.id)
+        defer { c.submittingSecrets.remove(request.id); pruneConversationCache() }
+        do {
+            try await client.respond(id: request.id, result: .object(["value": .string("")]))
+            guard epoch == generation else { return }
+            c.secretRequests.removeAll { $0.id == request.id }
+            c.secretErrors.removeValue(forKey: request.id)
+        } catch {
+            guard epoch == generation else { return }
+            c.secretErrors[request.id] = L10n.tr("无法取消密钥请求：\(error.localizedDescription)", "Could not cancel secret request: \(error.localizedDescription)")
+        }
+    }
     func rename(_ row: SessionSummary, to title: String, profile owner: String? = nil, service expectedService: String? = nil) async {
         guard expectedService == nil || expectedService == service else { return }
         guard let client, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -1223,6 +1270,17 @@ enum ConnectionStatus: Equatable {
                 guard c.clarifyRequests[index].questions != request.questions else { return }
                 c.clarifyRequests[index] = request
             } else { c.clarifyRequests.append(request) }
+        } else if frame["method"].string == "secret" {
+            guard let request = SecretRequest(frame) else {
+                guard !c.inboxResult else { return }
+                let requestID = frame["id"].string; let client = client
+                Task { try? await client?.respond(id: requestID) }
+                return
+            }
+            if let index = c.secretRequests.firstIndex(where: { $0.id == request.id }) {
+                guard c.secretRequests[index] != request else { return }
+                c.secretRequests[index] = request
+            } else { c.secretRequests.append(request) }
         } else if !frame["id"].string.isEmpty, !c.inboxResult {
             let requestID = frame["id"].string; let client = client
             Task { try? await client?.respond(id: requestID) }
