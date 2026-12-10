@@ -154,6 +154,9 @@ enum DeliveryStatus: Equatable {
     var secretRequests: [SecretRequest] = []
     var submittingSecrets: Set<String> = []
     var secretErrors: [String: String] = [:]
+    var sudoRequests: [SudoRequest] = []
+    var submittingSudo: Set<String> = []
+    var sudoErrors: [String: String] = [:]
     var generating = false
     var uncertain = false
     var queryingStatus = false
@@ -269,6 +272,17 @@ enum DeliveryStatus: Equatable {
         let liveSecrets = Set(secretRequests.map(\.id))
         submittingSecrets.formIntersection(liveSecrets)
         secretErrors = secretErrors.filter { liveSecrets.contains($0.key) }
+        var replayedSudo: [SudoRequest] = []
+        for frame in json["open_requests"].array where frame["method"].string == "sudo" {
+            guard let replayed = SudoRequest(frame),
+                  !replayedSudo.contains(where: { $0.id == replayed.id }) else { continue }
+            replayedSudo.append(replayed)
+        }
+        if json["open_requests"] == .null { replayedSudo = sudoRequests }
+        sudoRequests = replayedSudo
+        let liveSudo = Set(sudoRequests.map(\.id))
+        submittingSudo.formIntersection(liveSudo)
+        sudoErrors = sudoErrors.filter { liveSudo.contains($0.key) }
         error = inflight["error"].string.isEmpty ? nil : inflight["error"].string
         if wasUncertain, let sent = previousMessages.last(where: { $0.role == "user" }), !messages.contains(where: { $0.role == "user" && $0.text == sent.text }) {
             messages = previousMessages
@@ -437,7 +451,7 @@ enum DeliveryStatus: Equatable {
                 }
             }
             streamID = nil; activityID = nil; generating = false; uncertain = false; unread = !visible
-            approvals = []; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; secretRequests = []; submittingSecrets = []; secretErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
+            approvals = []; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; secretRequests = []; submittingSecrets = []; secretErrors = [:]; sudoRequests = []; submittingSudo = []; sudoErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
         case "error": error = payload["message"].string; generating = false
         case "tool.start":
             let id = payload["tool_id"].string
@@ -473,6 +487,9 @@ enum DeliveryStatus: Equatable {
             secretRequests.removeAll { $0.id == id }
             submittingSecrets.remove(id)
             secretErrors.removeValue(forKey: id)
+            sudoRequests.removeAll { $0.id == id }
+            submittingSudo.remove(id)
+            sudoErrors.removeValue(forKey: id)
         default: break
         }
     }

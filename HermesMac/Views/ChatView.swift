@@ -351,6 +351,10 @@ struct ChatView: View {
                             SecretCard(request: request, conversation: c, store: store)
                         }
 
+                        ForEach(store.destination == .chat ? c.sudoRequests : []) { request in
+                            SudoCard(request: request, conversation: c, store: store)
+                        }
+
                         if let error = c.error, !c.uncertain {
                             HStack(spacing: 8) {
                                 Image(systemName: "exclamationmark.circle.fill")
@@ -501,6 +505,9 @@ struct ChatView: View {
                     if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: c.secretRequests.count) { _, _ in
+                    if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: c.sudoRequests.count) { _, _ in
                     if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
@@ -1070,29 +1077,70 @@ struct ApprovalCard: View {
     let conversation: Conversation
     var store: AppStore
 
+    private var headerIcon: String {
+        switch approval.kind {
+        case .command: return "shield.lefthalf.filled"
+        case .access: return "folder.badge.questionmark"
+        case .network: return "globe"
+        }
+    }
+
+    private var headerTitle: String {
+        switch approval.kind {
+        case .command: return L10n.tr("等待你的安全审批", "Awaiting Security Approval")
+        case .access: return L10n.tr("等待文件访问审批", "Awaiting File Access Approval")
+        case .network: return L10n.tr("等待网络访问审批", "Awaiting Network Access Approval")
+        }
+    }
+
+    private var accessLabel: String? {
+        switch approval.accessLevel {
+        case "read": return L10n.tr("只读", "Read")
+        case "read_write": return L10n.tr("读写", "Read & Write")
+        default: return nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "shield.lefthalf.filled")
+                Image(systemName: headerIcon)
                     .font(.system(size: 16))
                     .foregroundStyle(.orange)
 
-                Text(L10n.tr("等待你的安全审批", "Awaiting Security Approval"))
+                Text(headerTitle)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.orange)
             }
 
-            Text(approval.params["description"].string)
-                .font(.system(size: 13))
-                .textSelection(.enabled)
+            if !approval.descriptionText.isEmpty {
+                Text(approval.descriptionText)
+                    .font(.system(size: 13))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
-            if !approval.params["command"].string.isEmpty {
+            if !approval.riskText.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 2)
+                    Text(approval.riskText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if !approval.commandText.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L10n.tr("待执行命令：", "Command to run:"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
-                    Text(approval.params["command"].string)
+                    Text(approval.commandText)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(Color(red: 0.92, green: 0.94, blue: 0.96))
                         .padding(8)
@@ -1102,6 +1150,56 @@ struct ApprovalCard: View {
                         .environment(\.colorScheme, .dark)
                         .background(Color(red: 0.12, green: 0.13, blue: 0.15))
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            if !approval.pathText.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("目标路径：", "Target path:"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if let accessLabel {
+                            Text(accessLabel)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
+                        }
+                    }
+
+                    Text(approval.pathText)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(8)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            if !approval.hostText.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("目标站点：", "Target host:"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if !approval.labelText.isEmpty && approval.labelText != approval.hostText {
+                            Text(approval.labelText)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    Text(approval.hostText)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(8)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
 
@@ -1126,7 +1224,15 @@ struct ApprovalCard: View {
                     Text(L10n.tr("正在提交…", "Submitting…")).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
 
-                if approval.params["choices"].array.contains(.string("session")) {
+                if approval.choices.contains("always") {
+                    Button(L10n.tr("始终允许", "Always Allow")) {
+                        answer("always")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                if approval.choices.contains("session") {
                     Button(L10n.tr("此会话允许", "Allow for Session")) {
                         answer("session")
                     }
@@ -1134,7 +1240,7 @@ struct ApprovalCard: View {
                     .controlSize(.small)
                 }
 
-                if approval.params["choices"].array.contains(.string("once")) {
+                if approval.choices.contains("once") {
                     Button(L10n.tr("允许一次", "Allow Once")) {
                         answer("once")
                     }

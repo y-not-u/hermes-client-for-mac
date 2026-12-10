@@ -174,6 +174,32 @@ enum ConversationEntry: Identifiable {
         }
     }
 }
-struct Approval: Identifiable { let id: String; let params: JSON }
+struct Approval: Identifiable {
+    enum Kind: String, Equatable {
+        case command
+        case access
+        case network
+    }
+
+    let id: String
+    let params: JSON
+
+    var kind: Kind {
+        switch params["kind"].string {
+        case "access": return .access
+        case "network": return .network
+        default: return .command
+        }
+    }
+
+    var descriptionText: String { params["description"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var commandText: String { params["command"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var pathText: String { params["path"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var accessLevel: String { params["access"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hostText: String { params["host"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var labelText: String { params["label"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var riskText: String { params["risk"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var choices: [String] { params["choices"].array.map(\.string).filter { !$0.isEmpty } }
+}
 struct ConversationKey: Hashable, Codable, Sendable { let service: String; let profile: String; let storedID: String }
 struct ClientError: LocalizedError { let message: String; var retryable = false; var httpStatus: Int? = nil; var rpcCode: Int? = nil; var rpcReason: String? = nil; var errorDescription: String? { message } }

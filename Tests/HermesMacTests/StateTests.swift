@@ -673,5 +673,37 @@ import AppKit
         XCTAssertFalse(scroll.contentView.drawsBackground)
         XCTAssertEqual(scroll.contentView.backgroundColor, .clear)
     }
+
+    func testApprovalKindAndExtendedFields() {
+        let access = Approval(id: "a1", params: .object([
+            "kind": .string("access"),
+            "description": .string("Read workspace folder"),
+            "path": .string(" /tmp/project "),
+            "access": .string("read_write"),
+            "risk": .string("Allows editing files"),
+            "choices": .array([.string("once"), .string("session"), .string("always"), .string("deny")])
+        ]))
+        XCTAssertEqual(access.kind, .access)
+        XCTAssertEqual(access.pathText, "/tmp/project")
+        XCTAssertEqual(access.accessLevel, "read_write")
+        XCTAssertEqual(access.riskText, "Allows editing files")
+        XCTAssertEqual(access.choices, ["once", "session", "always", "deny"])
+
+        let network = Approval(id: "a2", params: .object([
+            "kind": .string("network"),
+            "host": .string("api.example.com"),
+            "label": .string("Example API"),
+            "choices": .array([.string("once"), .string("deny")])
+        ]))
+        XCTAssertEqual(network.kind, .network)
+        XCTAssertEqual(network.hostText, "api.example.com")
+        XCTAssertEqual(network.labelText, "Example API")
+
+        let legacy = Approval(id: "a3", params: .object([
+            "command": .string("rm -rf /tmp/foo")
+        ]))
+        XCTAssertEqual(legacy.kind, .command)
+        XCTAssertEqual(legacy.commandText, "rm -rf /tmp/foo")
+    }
 }
 

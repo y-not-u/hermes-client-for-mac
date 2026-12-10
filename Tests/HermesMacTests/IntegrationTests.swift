@@ -1075,6 +1075,89 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertNil(conversation.error)
     }
 
+    func testSudoRequestIsAnsweredCancelledWithdrawnAndReplayed() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "install package"
+        await store.send()
+        let conversation = try XCTUnwrap(store.current)
+
+        // 1. Live sudo request submission sends {value: "<password>"} and clears the card.
+        _ = try await fixture([
+            "action": .string("sudo"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-sudo-submit"),
+            "command": .string("sudo apt-get update"),
+            "description": .string("Update packages")
+        ])
+        try await eventually { conversation.sudoRequests.count == 1 }
+        let request = try XCTUnwrap(conversation.sudoRequests.first)
+        XCTAssertEqual(request.id, "srq-sudo-submit")
+        XCTAssertEqual(request.command, "sudo apt-get update")
+        XCTAssertEqual(request.description, "Update packages")
+        XCTAssertNil(conversation.error)
+        XCTAssertTrue(store.profileApproval("a"))
+
+        let emptySubmitted = await store.submitSudo(request, password: "", conversation: conversation)
+        XCTAssertFalse(emptySubmitted)
+        XCTAssertEqual(conversation.sudoRequests.map(\.id), ["srq-sudo-submit"])
+
+        let submitted = await store.submitSudo(request, password: "s3cr3t-password", conversation: conversation)
+        XCTAssertTrue(submitted)
+        XCTAssertTrue(conversation.sudoRequests.isEmpty)
+        XCTAssertNil(conversation.sudoErrors[request.id])
+
+        var stats = try await fixture(["action": .string("stats")])
+        let submitResponse = try XCTUnwrap(stats["responses"].array.first { $0["id"].string == "srq-sudo-submit" })
+        XCTAssertEqual(submitResponse["result"]["value"].string, "s3cr3t-password")
+        XCTAssertTrue(stats["sudo_open"].array.isEmpty)
+
+        // 2. Cancel sends {value: ""} so sudo refuses safely.
+        _ = try await fixture([
+            "action": .string("sudo"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-sudo-cancel"),
+            "command": .string("sudo reboot")
+        ])
+        try await eventually { conversation.sudoRequests.count == 1 }
+        let cancelReq = try XCTUnwrap(conversation.sudoRequests.first)
+        await store.cancelSudo(cancelReq, conversation: conversation)
+        XCTAssertTrue(conversation.sudoRequests.isEmpty)
+        stats = try await fixture(["action": .string("stats")])
+        let cancelResponse = try XCTUnwrap(stats["responses"].array.first { $0["id"].string == "srq-sudo-cancel" })
+        XCTAssertEqual(cancelResponse["result"]["value"].string, "")
+
+        // 3. Server-side withdrawal via request.cancel removes the card.
+        _ = try await fixture([
+            "action": .string("sudo"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-sudo-withdrawn"),
+            "command": .string("sudo ls")
+        ])
+        try await eventually { conversation.sudoRequests.count == 1 }
+        _ = try await fixture([
+            "action": .string("cancel_request"),
+            "stored_id": .string(conversation.key.storedID),
+            "id": .string("srq-sudo-withdrawn"),
+            "method": .string("sudo"),
+            "reason": .string("timeout")
+        ])
+        try await eventually { conversation.sudoRequests.isEmpty }
+
+        // 4. Resume replays an open sudo request through open_requests without rejecting it.
+        _ = try await fixture([
+            "action": .string("configure"),
+            "sudo_prompt": .object(["command": .string("sudo systemctl status nginx")])
+        ])
+        conversation.runtimeID = nil
+        await store.openSession(conversation.key.storedID)
+        try await eventually { !conversation.sudoRequests.isEmpty }
+        let replayed = try XCTUnwrap(conversation.sudoRequests.first)
+        XCTAssertEqual(replayed.id, "srq-sudo-resume")
+        XCTAssertEqual(replayed.command, "sudo systemctl status nginx")
+        XCTAssertNil(conversation.error)
+    }
+
     func testLateCreateResponseRemainsOwnedByOriginalProfile() async throws {
         let (store, client, defaults, name) = try await prepare()
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
