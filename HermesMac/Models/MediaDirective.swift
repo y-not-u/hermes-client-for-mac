@@ -8,9 +8,61 @@ enum MarkdownSegment: Equatable {
     case file(String)
 }
 
-/// One parse per source revision, owned by a single mounted Markdown view.
-/// Retain only the latest revision so streamed prefixes cannot fill a global cache.
+/// Caches parsed segments for the active message revision and shares completed
+/// revisions across view remounts in a bounded process-wide cache.
 final class MarkdownSegmentCache {
+    private final class CacheKey: NSObject {
+        let text: String
+        let renderMedia: Bool
+        private let cachedHash: Int
+
+        init(text: String, renderMedia: Bool) {
+            self.text = text
+            self.renderMedia = renderMedia
+            var hasher = Hasher()
+            hasher.combine(text)
+            hasher.combine(renderMedia)
+            self.cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? CacheKey else { return false }
+            return renderMedia == other.renderMedia && text == other.text
+        }
+    }
+
+    private final class CacheEntry {
+        let segments: [MarkdownSegment]
+        let checkpointState: MediaDirective.ScanState
+        let checkpointUTF8Count: Int
+
+        init(segments: [MarkdownSegment], checkpointState: MediaDirective.ScanState, checkpointUTF8Count: Int) {
+            self.segments = segments
+            self.checkpointState = checkpointState
+            self.checkpointUTF8Count = checkpointUTF8Count
+        }
+    }
+
+    static let sharedCacheCountLimit = 256
+    static let maxSharedTextUTF8Bytes = 65_536
+
+    private static let sharedCache: NSCache<CacheKey, CacheEntry> = {
+        let cache = NSCache<CacheKey, CacheEntry>()
+        cache.countLimit = sharedCacheCountLimit
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearSharedCache() {
+        sharedCache.removeAllObjects()
+    }
+
+    static func hasSharedCacheEntry(for text: String, renderMedia: Bool) -> Bool {
+        sharedCache.object(forKey: CacheKey(text: text, renderMedia: renderMedia)) != nil
+    }
+
     private var source: String?
     private var rendersMedia = false
     private var value: [MarkdownSegment] = []
@@ -19,6 +71,21 @@ final class MarkdownSegmentCache {
 
     func segments(for text: String, renderMedia: Bool) -> [MarkdownSegment] {
         guard source != text || rendersMedia != renderMedia else { return value }
+
+        let utf8Count = text.utf8.count
+        let sharedKey: CacheKey? = utf8Count <= Self.maxSharedTextUTF8Bytes
+            ? CacheKey(text: text, renderMedia: renderMedia)
+            : nil
+
+        if let sharedKey, let cached = Self.sharedCache.object(forKey: sharedKey) {
+            source = text
+            rendersMedia = renderMedia
+            value = cached.segments
+            checkpointState = cached.checkpointState
+            checkpointUTF8Count = cached.checkpointUTF8Count
+            return value
+        }
+
         if let previousSource = source,
            rendersMedia == renderMedia,
            checkpointUTF8Count > 0,
@@ -41,6 +108,13 @@ final class MarkdownSegmentCache {
         }
         source = text
         rendersMedia = renderMedia
+        if let sharedKey {
+            Self.sharedCache.setObject(
+                CacheEntry(segments: value, checkpointState: checkpointState, checkpointUTF8Count: checkpointUTF8Count),
+                forKey: sharedKey,
+                cost: max(1, utf8Count)
+            )
+        }
         return value
     }
 }

@@ -339,6 +339,7 @@ private actor ConcurrentImageFetches {
     }
 
     func testMarkdownMemoTracksSourceAndMediaModeAcrossStreamRevisions() {
+        MarkdownSegmentCache.clearSharedCache()
         let cache = MarkdownSegmentCache()
         let source = "before\nMEDIA:/tmp/image.png\n```swift\nlet value = 1"
         XCTAssertEqual(cache.segments(for: source, renderMedia: false), MediaDirective.segments(source, renderMedia: false))
@@ -346,5 +347,37 @@ private actor ConcurrentImageFetches {
         let completed = source + "\n```\nafter"
         XCTAssertEqual(cache.segments(for: completed, renderMedia: true), MediaDirective.segments(completed, renderMedia: true))
         XCTAssertEqual(cache.segments(for: "", renderMedia: false), MediaDirective.segments("", renderMedia: false))
+    }
+
+    func testMarkdownSegmentSharedCacheHitsByTextAndRenderMediaAndSkipsOversizedText() {
+        MarkdownSegmentCache.clearSharedCache()
+        let cacheA = MarkdownSegmentCache()
+        let cacheB = MarkdownSegmentCache()
+        let source = "开头\nMEDIA:/tmp/image.png\n```swift\nlet value = 1\n```\n结尾"
+
+        XCTAssertEqual(cacheA.segments(for: source, renderMedia: true), MediaDirective.segments(source, renderMedia: true))
+        XCTAssertTrue(MarkdownSegmentCache.hasSharedCacheEntry(for: source, renderMedia: true))
+        XCTAssertFalse(MarkdownSegmentCache.hasSharedCacheEntry(for: source, renderMedia: false))
+
+        XCTAssertEqual(cacheB.segments(for: source, renderMedia: true), MediaDirective.segments(source, renderMedia: true))
+        XCTAssertEqual(cacheB.segments(for: source, renderMedia: false), MediaDirective.segments(source, renderMedia: false))
+        XCTAssertTrue(MarkdownSegmentCache.hasSharedCacheEntry(for: source, renderMedia: false))
+
+        let streamPrefix = "before\nMEDIA:/tmp/stream.png\n```swift\nlet step = 1"
+        _ = MarkdownSegmentCache().segments(for: streamPrefix, renderMedia: true)
+        let resumed = MarkdownSegmentCache()
+        XCTAssertEqual(resumed.segments(for: streamPrefix, renderMedia: true), MediaDirective.segments(streamPrefix, renderMedia: true))
+        let streamCompleted = streamPrefix + "\n```\nafter"
+        XCTAssertEqual(resumed.segments(for: streamCompleted, renderMedia: true), MediaDirective.segments(streamCompleted, renderMedia: true))
+
+        let oversized = String(repeating: "line\n", count: 15_000) + "MEDIA:/tmp/huge.png"
+        XCTAssertGreaterThan(oversized.utf8.count, MarkdownSegmentCache.maxSharedTextUTF8Bytes)
+        XCTAssertEqual(cacheA.segments(for: oversized, renderMedia: true), MediaDirective.segments(oversized, renderMedia: true))
+        XCTAssertFalse(MarkdownSegmentCache.hasSharedCacheEntry(for: oversized, renderMedia: true))
+
+        for index in 0..<280 {
+            let entry = "条目 \(index)\nMEDIA:/tmp/item-\(index).png"
+            XCTAssertEqual(cacheA.segments(for: entry, renderMedia: true), MediaDirective.segments(entry, renderMedia: true))
+        }
     }
 }

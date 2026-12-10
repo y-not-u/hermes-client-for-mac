@@ -4,11 +4,52 @@ import Foundation
 /// Chinese phrases such as **适合怎么放：**若… literal. Add temporary letters
 /// inside paired strong delimiters so those boundaries parse consistently.
 enum InlineMarkdown {
+    private final class CachedAttributedString {
+        let value: AttributedString
+
+        init(_ value: AttributedString) {
+            self.value = value
+        }
+    }
+
+    static let sharedCacheCountLimit = 1024
+    static let maxCachedUTF8Bytes = 4096
+
+    private static let cache: NSCache<NSString, CachedAttributedString> = {
+        let cache = NSCache<NSString, CachedAttributedString>()
+        cache.countLimit = sharedCacheCountLimit
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearCache() {
+        cache.removeAllObjects()
+    }
+
+    static func hasCachedEntry(for source: String) -> Bool {
+        cache.object(forKey: source as NSString) != nil
+    }
+
     static func parse(_ source: String) -> AttributedString {
         guard !source.isEmpty else { return AttributedString() }
         let inspection = inspect(source)
         guard inspection.needsMarkdown else { return AttributedString(source) }
-        guard inspection.hasDoubleStar else { return normalizedLinks(nativeParse(source)) }
+
+        let utf8Count = source.utf8.count
+        let cacheKey: NSString? = utf8Count <= maxCachedUTF8Bytes ? (source as NSString) : nil
+        if let cacheKey, let cached = cache.object(forKey: cacheKey) {
+            return cached.value
+        }
+
+        let parsed = parseMarkdown(source, hasDoubleStar: inspection.hasDoubleStar)
+        if let cacheKey {
+            cache.setObject(CachedAttributedString(parsed), forKey: cacheKey, cost: max(1, utf8Count))
+        }
+        return parsed
+    }
+
+    private static func parseMarkdown(_ source: String, hasDoubleStar: Bool) -> AttributedString {
+        guard hasDoubleStar else { return normalizedLinks(nativeParse(source)) }
 
         let characters = Array(source)
         var boundaries: [Int] = []

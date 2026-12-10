@@ -365,8 +365,8 @@ enum ConnectionStatus: Equatable {
                 sessions[profile, default: []].insert(SessionSummary(id: id, title: L10n.tr("新会话", "New Session")), at: 0)
                 // Keep the user's draft while moving it into the newly created session.
                 if navigation == origin {
+                    local.setLastSession(id, for: profile, service: service)
                     local.update(service) {
-                        $0.lastSession[profile] = id
                         $0.drafts[LocalState.draftKey(profile: profile, session: id)] = draft
                         $0.drafts.removeValue(forKey: LocalState.draftKey(profile: profile, session: nil))
                     }
@@ -556,8 +556,8 @@ enum ConnectionStatus: Equatable {
         if !preservingDestination { destination = .chat; inboxSelection = nil; inboxNavigation = UUID() }
         modelConfirmation = nil
         current?.commitPendingStream()
-        navigation = UUID(); selectedProfile = profile; selectedSession = local.state(service).lastSession[profile]; search = ""
-        draft = local.state(service).drafts[LocalState.draftKey(profile: profile, session: selectedSession)] ?? ""
+        navigation = UUID(); selectedProfile = profile; selectedSession = local.lastSession(for: profile, service: service); search = ""
+        draft = local.draft(for: LocalState.draftKey(profile: profile, session: selectedSession), service: service)
         local.update(service) { $0.selectedProfile = profile }
         if !preservingDestination, let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty || !$0.secretRequests.isEmpty || !$0.sudoRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
         let origin = navigation
@@ -600,8 +600,8 @@ enum ConnectionStatus: Equatable {
             state.profileIcons = icons
         }
     }
-    private func restoreDraft() { draft = local.state(service).drafts[LocalState.draftKey(profile: selectedProfile, session: selectedSession)] ?? "" }
-    func newSession() { current?.commitPendingStream(); destination = .chat; inboxSelection = nil; inboxNavigation = UUID(); defer { pruneConversationCache() }; modelConfirmation = nil; navigation = UUID(); selectedSession = nil; local.update(service) { $0.lastSession.removeValue(forKey: selectedProfile) }; restoreDraft() }
+    private func restoreDraft() { draft = local.draft(for: LocalState.draftKey(profile: selectedProfile, session: selectedSession), service: service) }
+    func newSession() { current?.commitPendingStream(); destination = .chat; inboxSelection = nil; inboxNavigation = UUID(); defer { pruneConversationCache() }; modelConfirmation = nil; navigation = UUID(); selectedSession = nil; local.setLastSession(nil, for: selectedProfile, service: service); restoreDraft() }
     func searchChanged() {
         searchTask?.cancel(); let profile = selectedProfile; let query = search
         searchTask = Task { [weak self] in
@@ -683,7 +683,7 @@ enum ConnectionStatus: Equatable {
         // Leaving a session commits any buffered delta so its tail survives the switch.
         current?.commitPendingStream()
         destination = .chat; inboxNavigation = UUID()
-        navigation = UUID(); selectedSession = id; restoreDraft(); local.update(service) { $0.lastSession[owner] = id }
+        navigation = UUID(); selectedSession = id; restoreDraft(); local.setLastSession(id, for: owner, service: service)
         let key = ConversationKey(service: service, profile: owner, storedID: id)
         touchConversation(key)
         defer { pruneConversationCache() }
@@ -843,7 +843,7 @@ enum ConnectionStatus: Equatable {
                 sendingKey = key; sendingSessions.insert(key)
                 creatingSessions.removeValue(forKey: originNavigation)
                 if navigation == originNavigation || selectedProfile != profile {
-                    local.update(service) { $0.lastSession[profile] = id }
+                    local.setLastSession(id, for: profile, service: service)
                 }
                 let draftKey = LocalState.draftKey(profile: profile, session: startingSession)
                 let pendingDraft = local.state(service).drafts[draftKey] ?? ""
@@ -1256,9 +1256,11 @@ enum ConnectionStatus: Equatable {
             conversations.removeValue(forKey: key)
             routes = routes.filter { $0.value != key }
             if selectedProfile == profile && selectedSession == row.id { newSession() }
+            if local.lastSession(for: profile, service: expectedService) == row.id {
+                local.setLastSession(nil, for: profile, service: expectedService)
+            }
             local.update(expectedService) {
                 $0.pinnedSessions?[profile]?.removeAll { $0.id == row.id }
-                if $0.lastSession[profile] == row.id { $0.lastSession.removeValue(forKey: profile) }
                 if !archive { $0.drafts.removeValue(forKey: LocalState.draftKey(profile: profile, session: row.id)) }
             }
             await loadSessions(profile: profile, query: selectedProfile == profile ? search : "")

@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 import Security
 import SwiftUI
@@ -5,6 +6,13 @@ import AppKit
 @testable import HermesMac
 
 @MainActor final class StateTests: XCTestCase {
+    private final class RecordingDefaults: UserDefaults {
+        var writes: [String] = []
+        override func set(_ value: Any?, forKey defaultName: String) {
+            writes.append(defaultName)
+            super.set(value, forKey: defaultName)
+        }
+    }
     func testTranscriptIndexPreservesToolOrderAndUnloadedAnchors() {
         let c = Conversation(key: ConversationKey(service: "fixture", profile: "a", storedID: "stored"))
         c.messages = [Message(id: "question", role: "user", text: "question"), Message(id: "answer", role: "assistant", text: "answer")]
@@ -537,6 +545,124 @@ import AppKit
         XCTAssertEqual(restored.state("service-b").drafts[key], "other")
         XCTAssertEqual(restored.state("service-a").lastSession["a"], "session")
         XCTAssertNotEqual(key, LocalState.draftKey(profile: "b", session: "session"))
+    }
+
+    func testLastSessionPersistsPerProfileAndClearsWithoutRewritingMetadata() throws {
+        let name = "HermesMacTests-LastSession-" + UUID().uuidString
+        let defaults = try XCTUnwrap(RecordingDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let local = LocalState(defaults: defaults)
+        local.update("service-a") { $0.selectedProfile = "a" }
+        defaults.writes = []
+
+        local.setLastSession("s1", for: "a", service: "service-a")
+        local.setLastSession("s2", for: "中文", service: "service-a")
+        local.setLastSession("s3", for: "a", service: "service-b")
+
+        XCTAssertEqual(defaults.writes.count, 3)
+        XCTAssertTrue(defaults.writes.allSatisfy { $0.contains(".lastSession.") && !$0.hasSuffix(".metadata") })
+        XCTAssertEqual(local.lastSession(for: "a", service: "service-a"), "s1")
+        XCTAssertEqual(local.lastSession(for: "中文", service: "service-a"), "s2")
+        XCTAssertEqual(local.lastSession(for: "a", service: "service-b"), "s3")
+        XCTAssertEqual(local.state("service-a").lastSession, ["a": "s1", "中文": "s2"])
+
+        defaults.writes = []
+        local.setLastSession("s1", for: "a", service: "service-a")
+        XCTAssertTrue(defaults.writes.isEmpty)
+
+        let restored = LocalState(defaults: defaults)
+        XCTAssertEqual(restored.lastSession(for: "a", service: "service-a"), "s1")
+        XCTAssertEqual(restored.lastSession(for: "中文", service: "service-a"), "s2")
+        XCTAssertEqual(restored.lastSession(for: "a", service: "service-b"), "s3")
+
+        restored.setLastSession(nil, for: "a", service: "service-a")
+        XCTAssertNil(restored.lastSession(for: "a", service: "service-a"))
+        XCTAssertNil(restored.state("service-a").lastSession["a"])
+
+        let afterClear = LocalState(defaults: defaults)
+        XCTAssertNil(afterClear.lastSession(for: "a", service: "service-a"))
+        XCTAssertEqual(afterClear.lastSession(for: "中文", service: "service-a"), "s2")
+        XCTAssertEqual(afterClear.lastSession(for: "a", service: "service-b"), "s3")
+    }
+
+    func testLastSessionFallsBackToLegacyMetadataAndHonorsClearAcrossRestarts() throws {
+        let name = "HermesMacTests-LegacyLastSession-" + UUID().uuidString
+        let defaults = try XCTUnwrap(RecordingDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let service = "http://127.0.0.1:9119"
+        let metadataKey = "serviceState.v2." + Data(service.utf8).base64EncodedString() + ".metadata"
+        var legacy = ServiceState()
+        legacy.selectedProfile = "a"
+        legacy.profileIcons = ["a": "🦊"]
+        legacy.lastSession = ["a": "legacy-a", "b": "legacy-b", "c": "legacy-c"]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: metadataKey)
+        defaults.writes = []
+
+        let local = LocalState(defaults: defaults)
+        XCTAssertEqual(local.lastSession(for: "a", service: service), "legacy-a")
+        XCTAssertEqual(local.lastSession(for: "b", service: service), "legacy-b")
+        XCTAssertEqual(local.lastSession(for: "c", service: service), "legacy-c")
+        XCTAssertEqual(local.state(service).lastSession, ["a": "legacy-a", "b": "legacy-b", "c": "legacy-c"])
+        XCTAssertTrue(defaults.writes.isEmpty)
+
+        local.setLastSession("fresh-a", for: "a", service: service)
+        local.setLastSession(nil, for: "b", service: service)
+        XCTAssertFalse(defaults.writes.contains(metadataKey))
+
+        let restored = LocalState(defaults: defaults)
+        XCTAssertEqual(restored.lastSession(for: "a", service: service), "fresh-a")
+        XCTAssertNil(restored.lastSession(for: "b", service: service))
+        XCTAssertEqual(restored.lastSession(for: "c", service: service), "legacy-c")
+        XCTAssertEqual(restored.state(service).selectedProfile, "a")
+        XCTAssertEqual(restored.state(service).profileIcons, ["a": "🦊"])
+
+        // Unrelated metadata updates migrate remaining legacy entries and drop cleared tombstones cleanly.
+        restored.update(service) { $0.selectedProfile = "c" }
+        let migrated = LocalState(defaults: defaults)
+        XCTAssertEqual(migrated.lastSession(for: "a", service: service), "fresh-a")
+        XCTAssertNil(migrated.lastSession(for: "b", service: service))
+        XCTAssertEqual(migrated.lastSession(for: "c", service: service), "legacy-c")
+        XCTAssertEqual(migrated.state(service).selectedProfile, "c")
+    }
+
+    func testSetLastSessionDoesNotInvalidateMetadataObservation() throws {
+        final class AtomicFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = false
+            func set() { lock.lock(); value = true; lock.unlock() }
+            func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let name = "HermesMacTests-LastSessionObservation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let local = LocalState(defaults: defaults)
+        let service = "local"
+
+        let iconsChanged = AtomicFlag()
+        let pinnedChanged = AtomicFlag()
+        withObservationTracking {
+            _ = local.state(service).profileIcons
+        } onChange: {
+            iconsChanged.set()
+        }
+        withObservationTracking {
+            _ = local.state(service).pinnedSessions
+        } onChange: {
+            pinnedChanged.set()
+        }
+
+        local.setLastSession("s1", for: "a", service: service)
+        local.setLastSession("s2", for: "a", service: service)
+        local.setLastSession(nil, for: "a", service: service)
+        local.update(service) { $0.lastSession["a"] = "s3" }
+        XCTAssertFalse(iconsChanged.get())
+        XCTAssertFalse(pinnedChanged.get())
+        XCTAssertEqual(local.lastSession(for: "a", service: service), "s3")
+
+        local.update(service) { $0.pinnedSessions = ["a": [SessionSummary(id: "s1", title: "Pinned")]] }
+        XCTAssertTrue(iconsChanged.get())
+        XCTAssertTrue(pinnedChanged.get())
     }
 
     func testProfileIconPersistsLocallyAndFallsBackToInitial() throws {

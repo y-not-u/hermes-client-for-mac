@@ -165,4 +165,65 @@ import AppKit
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(code.string, "let value = 2")
     }
+
+    func testBlockCacheSharesResultsAcrossInstancesAndSkipsOversizedText() {
+        MarkdownTableBlockCache.clearSharedCache()
+        let text = "前文\n" + sample + "\n后文"
+        let cacheA = MarkdownTableBlockCache()
+        let cacheB = MarkdownTableBlockCache()
+
+        let expected = MarkdownTable.blocks(in: text)
+        XCTAssertEqual(cacheA.blocks(in: text), expected)
+        XCTAssertTrue(MarkdownTableBlockCache.hasSharedCacheEntry(for: text))
+        XCTAssertEqual(cacheB.blocks(in: text), expected)
+
+        let oversized = String(repeating: "line\n", count: 15_000)
+        XCTAssertGreaterThan(oversized.utf8.count, MarkdownTableBlockCache.maxSharedTextUTF8Bytes)
+        XCTAssertEqual(cacheA.blocks(in: oversized), MarkdownTable.blocks(in: oversized))
+        XCTAssertFalse(MarkdownTableBlockCache.hasSharedCacheEntry(for: oversized))
+    }
+
+    func testLayoutCacheSharesAcrossInstancesByTableAndFontSizeAndSkipsOversizedTables() {
+        MarkdownTableLayoutCache.clearSharedCache()
+        let original = MarkdownTable(
+            headers: ["景点", "我的取舍"],
+            alignments: [.leading, .leading],
+            rows: [["大峡谷", "**主角**，优先留给晴天。"], ["七星寨", "正在生成"]]
+        )
+        let cacheA = MarkdownTableLayoutCache()
+        let cacheB = MarkdownTableLayoutCache()
+
+        let first = cacheA.layout(for: original, fontSize: 13.5)
+        XCTAssertTrue(MarkdownTableLayoutCache.hasSharedCacheEntry(for: original, fontSize: 13.5))
+        XCTAssertFalse(MarkdownTableLayoutCache.hasSharedCacheEntry(for: original, fontSize: 22))
+
+        let sharedHit = cacheB.layout(for: original, fontSize: 13.5)
+        XCTAssertTrue(first.cells[0][0] === sharedHit.cells[0][0])
+        XCTAssertTrue(first.cells[1][1] === sharedHit.cells[1][1])
+        XCTAssertEqual(first.widths, sharedHit.widths)
+        XCTAssertEqual(first.rowHeights, sharedHit.rowHeights)
+
+        let streamed = MarkdownTable(
+            headers: original.headers,
+            alignments: original.alignments,
+            rows: [original.rows[0], ["七星寨", "正在生成更多文字"]]
+        )
+        let updated = cacheB.layout(for: streamed, fontSize: 13.5)
+        XCTAssertTrue(first.cells[0][0] === updated.cells[0][0])
+        XCTAssertTrue(first.cells[1][1] === updated.cells[1][1])
+        XCTAssertFalse(first.cells[2][1] === updated.cells[2][1])
+
+        let enlarged = cacheB.layout(for: original, fontSize: 22)
+        XCTAssertFalse(first.cells[0][0] === enlarged.cells[0][0])
+        XCTAssertGreaterThan(enlarged.height, first.height)
+
+        let oversizedTable = MarkdownTable(
+            headers: ["列1", "列2"],
+            alignments: [.leading, .leading],
+            rows: (0..<600).map { ["行 \($0)", "值 \($0)"] }
+        )
+        let oversizedLayout = cacheA.layout(for: oversizedTable, fontSize: 13.5)
+        XCTAssertEqual(oversizedLayout.cells.count, 601)
+        XCTAssertFalse(MarkdownTableLayoutCache.hasSharedCacheEntry(for: oversizedTable, fontSize: 13.5))
+    }
 }

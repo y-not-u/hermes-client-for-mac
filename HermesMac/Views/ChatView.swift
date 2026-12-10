@@ -1,14 +1,60 @@
 import SwiftUI
 import AppKit
 
+struct ConversationViewPool: Equatable {
+    let capacity: Int
+    private(set) var accessOrder: [ConversationKey] = []
+    private(set) var mountedKeys: [ConversationKey] = []
+
+    init(capacity: Int = 4) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func update(activeKey: ConversationKey?, validKeys: Set<ConversationKey>) {
+        update(activeKey: activeKey) { validKeys.contains($0) }
+    }
+
+    mutating func update(activeKey: ConversationKey?, isValid: (ConversationKey) -> Bool) {
+        accessOrder.removeAll { !isValid($0) }
+        mountedKeys.removeAll { !isValid($0) }
+
+        guard let activeKey, isValid(activeKey) else { return }
+        accessOrder.removeAll { $0 == activeKey }
+        accessOrder.append(activeKey)
+        if !mountedKeys.contains(activeKey) {
+            mountedKeys.append(activeKey)
+        }
+
+        if accessOrder.count > capacity {
+            let evicted = Set(accessOrder.prefix(accessOrder.count - capacity))
+            accessOrder.removeFirst(accessOrder.count - capacity)
+            mountedKeys.removeAll { evicted.contains($0) }
+        }
+    }
+
+    func resolvedMountedKeys(activeKey: ConversationKey?, isValid: (ConversationKey) -> Bool) -> [ConversationKey] {
+        var copy = self
+        copy.update(activeKey: activeKey, isValid: isValid)
+        return copy.mountedKeys
+    }
+}
+
 struct ChatView: View {
     var store: AppStore
     var onOpenComputer: (() -> Void)? = nil
     @State private var imagePreview: ImagePreview?
-    @State private var pendingInitialScroll: ConversationKey?
-    @State private var isAtBottom = true
-    @State private var isBottomButtonHovered = false
+    @State private var conversationPool = ConversationViewPool()
     @State private var showingIconPicker = false
+
+    private static func shouldDisplayConversation(_ conversation: Conversation) -> Bool {
+        !conversation.messages.isEmpty
+            || conversation.toolCount > 0
+            || conversation.generating
+            || conversation.loading
+            || conversation.hasOlder
+            || conversation.readOnlyReason != nil
+            || conversation.error != nil
+    }
 
     private var currentSessionTitle: String {
         if store.destination == .inbox { return store.selectedInboxItem?.jobName ?? L10n.tr("任务结果", "Task Result") }
@@ -86,13 +132,49 @@ struct ChatView: View {
             }
 
             // Main Conversation or Empty State
-            if let c = store.current, (!c.messages.isEmpty || c.toolCount > 0 || c.generating || c.loading || c.hasOlder || c.readOnlyReason != nil || c.error != nil) {
-                conversationView(c)
-            } else if store.destination == .inbox {
-                ContentUnavailableView(L10n.tr("没有回复", "No reply"), systemImage: "text.bubble",
-                                       description: Text(L10n.tr("此任务没有可显示的回复。", "This task has no reply to display.")))
-            } else {
-                emptyStateView
+            let activeConversation: Conversation? = {
+                guard let c = store.current, Self.shouldDisplayConversation(c) else { return nil }
+                return c
+            }()
+            let activeKey = activeConversation?.key
+            let keptKeys = conversationPool.resolvedMountedKeys(activeKey: activeKey) { key in
+                if key == activeKey { return true }
+                guard let conversation = store.conversations[key] else { return false }
+                return Self.shouldDisplayConversation(conversation)
+            }
+
+            ZStack {
+                ConversationPaneStack(
+                    keptKeys: keptKeys,
+                    activeKey: activeKey,
+                    conversations: store.conversations,
+                    store: store,
+                    imagePreview: $imagePreview
+                )
+
+                if activeConversation == nil {
+                    if store.destination == .inbox {
+                        ContentUnavailableView(L10n.tr("没有回复", "No reply"), systemImage: "text.bubble",
+                                               description: Text(L10n.tr("此任务没有可显示的回复。", "This task has no reply to display.")))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .zIndex(1)
+                    } else {
+                        emptyStateView
+                            .zIndex(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: activeKey, initial: true) { oldKey, newKey in
+                if oldKey != newKey,
+                   let textView = NSApp?.keyWindow?.firstResponder as? NSTextView,
+                   !textView.isEditable {
+                    textView.window?.makeFirstResponder(nil)
+                }
+                syncConversationPool(activeKey: newKey)
+            }
+            .onChange(of: keptKeys) { _, _ in
+                syncConversationPool(activeKey: activeKey)
             }
 
             // Bottom Input
@@ -103,27 +185,12 @@ struct ChatView: View {
         }
     }
 
-    private func transcriptRows(_ conversation: Conversation) -> [TranscriptRow] {
-        let entries = conversation.entries
-        var rows: [TranscriptRow] = []
-        var index = 0
-        while index < entries.count {
-            let entry = entries[index]
-            switch entry {
-            case .message(let message):
-                rows.append(TranscriptRow(id: entry.id, message: message, tools: []))
-            case .tools(let activity):
-                var reply = Message(id: activity.id, role: "assistant", text: "")
-                if index + 1 < entries.count,
-                   case .message(let message) = entries[index + 1], message.role == "assistant" {
-                    reply = message
-                    index += 1
-                }
-                rows.append(TranscriptRow(id: entry.id, message: reply, tools: activity.tools))
-            }
-            index += 1
+    private func syncConversationPool(activeKey: ConversationKey?) {
+        conversationPool.update(activeKey: activeKey) { key in
+            if key == activeKey { return activeKey != nil }
+            guard let conversation = store.conversations[key] else { return false }
+            return Self.shouldDisplayConversation(conversation)
         }
-        return rows
     }
 
     // MARK: - Empty State / Hero Welcome
@@ -229,8 +296,151 @@ struct ChatView: View {
     }
 
     // MARK: - Conversation View
-    @ViewBuilder
-    private func conversationView(_ c: Conversation) -> some View {
+}
+
+/// Keeps up to `ConversationViewPool.capacity` mounted conversation transcripts in
+/// isolated `NSHostingView` subtrees so switching between pooled sessions only toggles
+/// AppKit `isHidden` instead of re-diffing and re-laying out full transcript trees.
+private struct ConversationPaneStack: NSViewRepresentable {
+    let keptKeys: [ConversationKey]
+    let activeKey: ConversationKey?
+    let conversations: [ConversationKey: Conversation]
+    let store: AppStore
+    @Binding var imagePreview: ImagePreview?
+
+    @MainActor final class Coordinator {
+        struct Entry {
+            weak var conversation: Conversation?
+            let host: NSHostingView<ConversationPaneView>
+        }
+
+        var entries: [ConversationKey: Entry] = [:]
+    }
+
+    final class ContainerView: NSView {
+        override func layout() {
+            super.layout()
+            for subview in subviews where subview.frame != bounds {
+                subview.frame = bounds
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> ContainerView {
+        let view = ContainerView()
+        view.autoresizesSubviews = true
+        return view
+    }
+
+    func updateNSView(_ container: ContainerView, context: Context) {
+        let coordinator = context.coordinator
+        let keptSet = Set(keptKeys)
+
+        for key in Array(coordinator.entries.keys) where !keptSet.contains(key) || conversations[key] == nil {
+            if let entry = coordinator.entries.removeValue(forKey: key) {
+                entry.host.removeFromSuperview()
+            }
+        }
+
+        for key in keptKeys {
+            guard let conversation = conversations[key] else { continue }
+            let isActive = key == activeKey
+            if let existing = coordinator.entries[key], existing.conversation === conversation {
+                if existing.host.isHidden != !isActive {
+                    existing.host.isHidden = !isActive
+                }
+                if isActive, existing.host.frame != container.bounds {
+                    existing.host.frame = container.bounds
+                }
+            } else {
+                if let stale = coordinator.entries.removeValue(forKey: key) {
+                    stale.host.removeFromSuperview()
+                }
+                let root = ConversationPaneView(
+                    conversation: conversation,
+                    store: store,
+                    imagePreview: $imagePreview
+                )
+                let host = NSHostingView(rootView: root)
+                host.translatesAutoresizingMaskIntoConstraints = true
+                host.autoresizingMask = [.width, .height]
+                host.frame = container.bounds
+                host.isHidden = !isActive
+                container.addSubview(host)
+                coordinator.entries[key] = Coordinator.Entry(conversation: conversation, host: host)
+            }
+        }
+    }
+
+    static func dismantleNSView(_ container: ContainerView, coordinator: Coordinator) {
+        for entry in coordinator.entries.values {
+            entry.host.removeFromSuperview()
+        }
+        coordinator.entries.removeAll()
+    }
+}
+
+private struct ConversationPaneView: View, Equatable {
+    let conversation: Conversation
+    let store: AppStore
+    @Binding var imagePreview: ImagePreview?
+    var language: ResolvedLanguage = L10n.language
+
+    @State private var pendingInitialScroll: ConversationKey?
+    @State private var isAtBottom = true
+    @State private var isBottomButtonHovered = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.conversation === rhs.conversation
+            && lhs.store === rhs.store
+            && lhs.imagePreview?.id == rhs.imagePreview?.id
+            && lhs.language == rhs.language
+    }
+
+    private var profileName: String { conversation.key.profile }
+
+    private var profileTitle: String {
+        store.profiles.first(where: { $0.name == profileName })?.displayName ?? "Hermes"
+    }
+
+    private var profileEmoji: String? {
+        store.profileIcon(profileName)
+    }
+
+    private func clearBottomButtonHover() {
+        if isBottomButtonHovered {
+            NSCursor.pop()
+            isBottomButtonHovered = false
+        }
+    }
+
+    private func transcriptRows() -> [TranscriptRow] {
+        let entries = conversation.entries
+        var rows: [TranscriptRow] = []
+        var index = 0
+        while index < entries.count {
+            let entry = entries[index]
+            switch entry {
+            case .message(let message):
+                rows.append(TranscriptRow(id: entry.id, message: message, tools: []))
+            case .tools(let activity):
+                var reply = Message(id: activity.id, role: "assistant", text: "")
+                if index + 1 < entries.count,
+                   case .message(let message) = entries[index + 1], message.role == "assistant" {
+                    reply = message
+                    index += 1
+                }
+                rows.append(TranscriptRow(id: entry.id, message: reply, tools: activity.tools))
+            }
+            index += 1
+        }
+        return rows
+    }
+
+    var body: some View {
+        let c = conversation
         VStack(spacing: 0) {
             if let reason = c.readOnlyReason {
                 HStack(spacing: 10) {
@@ -323,13 +533,13 @@ struct ChatView: View {
                             .padding(.top, 8)
                         }
 
-                        let rows = transcriptRows(c)
+                        let rows = transcriptRows()
                         ForEach(rows) { row in
                             MessageRowView(
                                 message: row.message,
-                                profileName: store.selectedProfile,
-                                profileTitle: store.profileTitle,
-                                profileEmoji: store.selectedProfileIcon,
+                                profileName: profileName,
+                                profileTitle: profileTitle,
+                                profileEmoji: profileEmoji,
                                 tools: row.tools,
                                 isRunning: c.generating && row.id == rows.last?.id,
                                 conversation: c.key,
@@ -371,9 +581,9 @@ struct ChatView: View {
                         if c.generating, rows.last?.message.role != "assistant" {
                             HStack(alignment: .top, spacing: 10) {
                                 ProfileAvatar(
-                                    name: store.selectedProfile,
-                                    displayName: store.profileTitle,
-                                    emoji: store.selectedProfileIcon,
+                                    name: profileName,
+                                    displayName: profileTitle,
+                                    emoji: profileEmoji,
                                     size: 28,
                                     cornerRadius: 8
                                 )
@@ -381,7 +591,7 @@ struct ChatView: View {
 
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack(spacing: 8) {
-                                        Text(store.profileTitle)
+                                        Text(profileTitle)
                                             .font(.system(size: 13, weight: .semibold))
 
                                         Text(L10n.tr("AI 助手", "AI Assistant"))
@@ -453,10 +663,7 @@ struct ChatView: View {
                             else { NSCursor.pop() }
                         }
                         .onDisappear {
-                            if isBottomButtonHovered {
-                                NSCursor.pop()
-                                isBottomButtonHovered = false
-                            }
+                            clearBottomButtonHover()
                         }
                         .padding(16)
                     }
@@ -511,7 +718,9 @@ struct ChatView: View {
                     if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
             }
-            .id(c.key)
+        }
+        .onDisappear {
+            clearBottomButtonHover()
         }
     }
 }

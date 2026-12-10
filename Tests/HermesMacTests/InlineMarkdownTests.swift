@@ -53,4 +53,51 @@ final class InlineMarkdownTests: XCTestCase {
         XCTAssertEqual(String(cell.content.characters), "适合怎么放：若经过黄石")
         XCTAssertEqual(strongText(cell.content), "适合怎么放：")
     }
+
+    func testSharedCacheHitsNormalizedMarkdownAndSkipsPlainAndOversizedLines() {
+        InlineMarkdown.clearCache()
+
+        let plain = "plain text without markdown tokens"
+        XCTAssertEqual(InlineMarkdown.parse(plain), AttributedString(plain))
+        XCTAssertFalse(InlineMarkdown.hasCachedEntry(for: plain))
+
+        let markdown = "**重点：**[站点](example.com/docs)"
+        let first = InlineMarkdown.parse(markdown)
+        XCTAssertTrue(InlineMarkdown.hasCachedEntry(for: markdown))
+        let second = InlineMarkdown.parse(markdown)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(String(second.characters), "重点：站点")
+        XCTAssertEqual(strongText(second), "重点：")
+        XCTAssertEqual(second.runs.compactMap(\.link), [URL(string: "https://example.com/docs")!])
+
+        let oversized = String(repeating: "**bold** ", count: 600)
+        XCTAssertGreaterThan(oversized.utf8.count, InlineMarkdown.maxCachedUTF8Bytes)
+        let parsedOversized = InlineMarkdown.parse(oversized)
+        XCTAssertFalse(InlineMarkdown.hasCachedEntry(for: oversized))
+        XCTAssertEqual(String(parsedOversized.characters), String(repeating: "bold ", count: 600))
+    }
+
+    func testSharedCacheIsBoundedAndThreadSafe() async {
+        InlineMarkdown.clearCache()
+
+        for index in 0..<1200 {
+            let line = "**条目 \(index)：**内容"
+            let parsed = InlineMarkdown.parse(line)
+            XCTAssertEqual(String(parsed.characters), "条目 \(index)：内容")
+            XCTAssertEqual(strongText(parsed), "条目 \(index)：")
+        }
+
+        let samples = (0..<64).map { "**并发 \($0)：**查看 [站点](https://example.com/\($0))" }
+        await withTaskGroup(of: Void.self) { group in
+            for round in 0..<8 {
+                group.addTask {
+                    for (index, line) in samples.enumerated() {
+                        let parsed = InlineMarkdown.parse(line)
+                        XCTAssertEqual(String(parsed.characters), "并发 \(index)：查看 站点", "round \(round)")
+                        XCTAssertTrue(parsed.runs.contains { $0.link == URL(string: "https://example.com/\(index)") })
+                    }
+                }
+            }
+        }
+    }
 }

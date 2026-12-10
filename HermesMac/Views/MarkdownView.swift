@@ -830,14 +830,54 @@ struct CodeContentView: NSViewRepresentable {
 
 // MARK: - Markdown Text Block
 
-private final class MarkdownTableBlockCache {
+final class MarkdownTableBlockCache {
+    private final class CacheEntry {
+        let blocks: [MarkdownTextBlockContent]
+
+        init(_ blocks: [MarkdownTextBlockContent]) {
+            self.blocks = blocks
+        }
+    }
+
+    static let sharedCacheCountLimit = 256
+    static let maxSharedTextUTF8Bytes = 65_536
+
+    private static let sharedCache: NSCache<NSString, CacheEntry> = {
+        let cache = NSCache<NSString, CacheEntry>()
+        cache.countLimit = sharedCacheCountLimit
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearSharedCache() {
+        sharedCache.removeAllObjects()
+    }
+
+    static func hasSharedCacheEntry(for text: String) -> Bool {
+        sharedCache.object(forKey: text as NSString) != nil
+    }
+
     private var source: String?
     private var value: [MarkdownTextBlockContent] = []
 
     func blocks(in text: String) -> [MarkdownTextBlockContent] {
-        if source != text {
-            value = MarkdownTable.blocks(in: text)
+        if source == text {
+            return value
+        }
+
+        let utf8Count = text.utf8.count
+        let cacheKey: NSString? = utf8Count <= Self.maxSharedTextUTF8Bytes ? (text as NSString) : nil
+        if let cacheKey, let cached = Self.sharedCache.object(forKey: cacheKey) {
             source = text
+            value = cached.blocks
+            return value
+        }
+
+        let computed = MarkdownTable.blocks(in: text)
+        source = text
+        value = computed
+        if let cacheKey {
+            Self.sharedCache.setObject(CacheEntry(computed), forKey: cacheKey, cost: max(1, utf8Count))
         }
         return value
     }

@@ -10,12 +10,18 @@ struct ServiceState: Codable, Equatable {
     // Optional so metadata written before custom icons was introduced still decodes.
     var profileIcons: [String: String]?
 }
+private struct LegacyLastSessionMetadata: Decodable {
+    var lastSession: [String: String]?
+}
 @MainActor @Observable final class LocalState {
     private let defaults: UserDefaults
     private var services: [String: ServiceState] = [:]
     @ObservationIgnored private var draftsByService: [String: [String: String]] = [:]
+    @ObservationIgnored private var lastSessionsByService: [String: [String: String]] = [:]
+    @ObservationIgnored private var legacyLastSessionProfilesByService: [String: Set<String>] = [:]
     @ObservationIgnored private var loadedMetadataServices: Set<String> = []
     @ObservationIgnored private var loadedDraftServices: Set<String> = []
+    @ObservationIgnored private var loadedLastSessionServices: Set<String> = []
     private static let storagePrefix = "serviceState.v2."
 
     init(defaults: UserDefaults = .standard) {
@@ -44,6 +50,7 @@ struct ServiceState: Codable, Equatable {
             var metadata = defaults.data(forKey: prefix + "metadata")
                 .flatMap { try? JSONDecoder().decode(ServiceState.self, from: $0) } ?? ServiceState()
             metadata.drafts = [:]
+            metadata.lastSession = [:]
             services[service] = metadata
             loadedMetadataServices.insert(service)
         }
@@ -68,9 +75,40 @@ struct ServiceState: Codable, Equatable {
         return drafts
     }
 
+    private func loadLastSessionsIfNeeded(_ service: String) -> [String: String] {
+        if loadedLastSessionServices.contains(service) {
+            return lastSessionsByService[service] ?? [:]
+        }
+        let prefix = Self.storageKey(service)
+        let sessionPrefix = prefix + "lastSession."
+        var sessions: [String: String] = [:]
+        var clearedProfiles: Set<String> = []
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(sessionPrefix) {
+            guard let data = Data(base64Encoded: String(key.dropFirst(sessionPrefix.count))),
+                  let profile = String(data: data, encoding: .utf8) else { continue }
+            if let sessionID = value as? String {
+                sessions[profile] = sessionID
+            } else if (value as? Bool) == false {
+                clearedProfiles.insert(profile)
+            }
+        }
+        if let data = defaults.data(forKey: prefix + "metadata"),
+           let legacy = try? JSONDecoder().decode(LegacyLastSessionMetadata.self, from: data),
+           let legacySessions = legacy.lastSession, !legacySessions.isEmpty {
+            legacyLastSessionProfilesByService[service] = Set(legacySessions.keys)
+            for (profile, sessionID) in legacySessions where sessions[profile] == nil && !clearedProfiles.contains(profile) {
+                sessions[profile] = sessionID
+            }
+        }
+        lastSessionsByService[service] = sessions
+        loadedLastSessionServices.insert(service)
+        return sessions
+    }
+
     func state(_ service: String) -> ServiceState {
         var value = loadMetadataIfNeeded(service)
         value.drafts = loadDraftsIfNeeded(service)
+        value.lastSession = loadLastSessionsIfNeeded(service)
         return value
     }
 
@@ -87,18 +125,46 @@ struct ServiceState: Codable, Equatable {
         defaults.set(text, forKey: Self.storageKey(service) + "draft." + Data(key.utf8).base64EncodedString())
     }
 
+    func lastSession(for profile: String, service: String) -> String? {
+        loadLastSessionsIfNeeded(service)[profile]
+    }
+
+    /// Hot path for session switches: avoid touching observed metadata or re-encoding unrelated state.
+    func setLastSession(_ sessionID: String?, for profile: String, service: String) {
+        var sessions = loadLastSessionsIfNeeded(service)
+        guard sessions[profile] != sessionID else { return }
+        if let sessionID {
+            sessions[profile] = sessionID
+        } else {
+            sessions.removeValue(forKey: profile)
+        }
+        lastSessionsByService[service] = sessions
+        let storageKey = Self.storageKey(service) + "lastSession." + Data(profile.utf8).base64EncodedString()
+        if let sessionID {
+            defaults.set(sessionID, forKey: storageKey)
+        } else if legacyLastSessionProfilesByService[service]?.contains(profile) == true {
+            defaults.set(false as Any, forKey: storageKey)
+        } else {
+            defaults.removeObject(forKey: storageKey)
+        }
+    }
+
     func update(_ service: String, _ change: (inout ServiceState) -> Void) {
         let oldMetadata = loadMetadataIfNeeded(service)
         let oldDrafts = loadDraftsIfNeeded(service)
+        let oldLastSessions = loadLastSessionsIfNeeded(service)
         var old = oldMetadata
         old.drafts = oldDrafts
+        old.lastSession = oldLastSessions
         var value = old
         change(&value)
         guard value != old else { return }
         let prefix = Self.storageKey(service)
         var metadata = value
         metadata.drafts = [:]
-        if metadata != oldMetadata {
+        metadata.lastSession = [:]
+        let metadataChanged = metadata != oldMetadata
+        if metadataChanged {
             services[service] = metadata
             if let data = try? JSONEncoder().encode(metadata) {
                 defaults.set(data, forKey: prefix + "metadata")
@@ -112,6 +178,26 @@ struct ServiceState: Codable, Equatable {
                 let storageKey = prefix + "draft." + Data(key.utf8).base64EncodedString()
                 if let text = newDrafts[key] { defaults.set(text, forKey: storageKey) }
                 else { defaults.removeObject(forKey: storageKey) }
+            }
+        }
+        let newLastSessions = value.lastSession
+        let legacyProfiles = metadataChanged ? (legacyLastSessionProfilesByService.removeValue(forKey: service) ?? []) : []
+        if newLastSessions != oldLastSessions || !legacyProfiles.isEmpty {
+            lastSessionsByService[service] = newLastSessions
+            let changedProfiles = Set(oldLastSessions.keys).union(newLastSessions.keys).filter {
+                oldLastSessions[$0] != newLastSessions[$0]
+            }
+            for profile in changedProfiles.union(legacyProfiles) {
+                let storageKey = prefix + "lastSession." + Data(profile.utf8).base64EncodedString()
+                if let sessionID = newLastSessions[profile] {
+                    if defaults.string(forKey: storageKey) != sessionID {
+                        defaults.set(sessionID, forKey: storageKey)
+                    }
+                } else if !metadataChanged, legacyLastSessionProfilesByService[service]?.contains(profile) == true {
+                    defaults.set(false as Any, forKey: storageKey)
+                } else if defaults.object(forKey: storageKey) != nil {
+                    defaults.removeObject(forKey: storageKey)
+                }
             }
         }
     }

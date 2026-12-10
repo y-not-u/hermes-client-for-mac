@@ -47,6 +47,64 @@ import AppKit
         var height: CGFloat { rowHeights.reduce(0, +) }
     }
 
+    private final class SharedLayoutKey: NSObject {
+        let table: MarkdownTable
+        let fontSize: CGFloat
+        private let cachedHash: Int
+
+        init(table: MarkdownTable, fontSize: CGFloat) {
+            self.table = table
+            self.fontSize = fontSize
+            var hasher = Hasher()
+            hasher.combine(fontSize)
+            hasher.combine(table.headers)
+            hasher.combine(table.alignments.count)
+            for alignment in table.alignments {
+                switch alignment {
+                case .leading: hasher.combine(0)
+                case .center: hasher.combine(1)
+                case .trailing: hasher.combine(2)
+                }
+            }
+            hasher.combine(table.rows)
+            self.cachedHash = hasher.finalize()
+        }
+
+        override var hash: Int { cachedHash }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? SharedLayoutKey else { return false }
+            return fontSize == other.fontSize && table == other.table
+        }
+    }
+
+    private final class SharedLayoutEntry {
+        let layout: Layout
+        let cells: [CellKey: Cell]
+
+        init(layout: Layout, cells: [CellKey: Cell]) {
+            self.layout = layout
+            self.cells = cells
+        }
+    }
+
+    static let sharedCacheCountLimit = 128
+    static let maxSharedCellCount = 1024
+
+    private static let sharedCache: NSCache<SharedLayoutKey, SharedLayoutEntry> = {
+        let cache = NSCache<SharedLayoutKey, SharedLayoutEntry>()
+        cache.countLimit = sharedCacheCountLimit
+        return cache
+    }()
+
+    static func clearSharedCache() {
+        sharedCache.removeAllObjects()
+    }
+
+    static func hasSharedCacheEntry(for table: MarkdownTable, fontSize: CGFloat) -> Bool {
+        sharedCache.object(forKey: SharedLayoutKey(table: table, fontSize: fontSize)) != nil
+    }
+
     private var table: MarkdownTable?
     private var fontSize: CGFloat?
     private var cells: [CellKey: Cell] = [:]
@@ -54,6 +112,20 @@ import AppKit
 
     func layout(for table: MarkdownTable, fontSize: CGFloat) -> Layout {
         if self.table == table, self.fontSize == fontSize, let layout { return layout }
+
+        let cellCount = table.headers.count + table.rows.reduce(0) { $0 + $1.count }
+        let sharedKey: SharedLayoutKey? = cellCount <= Self.maxSharedCellCount
+            ? SharedLayoutKey(table: table, fontSize: fontSize)
+            : nil
+
+        if let sharedKey, let cached = Self.sharedCache.object(forKey: sharedKey) {
+            self.table = table
+            self.fontSize = fontSize
+            self.cells = cached.cells
+            self.layout = cached.layout
+            return cached.layout
+        }
+
         if self.fontSize != fontSize { cells.removeAll() }
         var retained: [CellKey: Cell] = [:]
         let rows = ([table.headers] + table.rows).enumerated().map { index, row in
@@ -75,6 +147,9 @@ import AppKit
         self.fontSize = fontSize
         self.cells = retained
         self.layout = layout
+        if let sharedKey {
+            Self.sharedCache.setObject(SharedLayoutEntry(layout: layout, cells: retained), forKey: sharedKey)
+        }
         return layout
     }
 }
