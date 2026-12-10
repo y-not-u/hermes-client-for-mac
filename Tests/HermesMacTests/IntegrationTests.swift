@@ -1323,4 +1323,71 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertEqual(createReq?["params"]["close_on_disconnect"], .bool(false))
     }
 
+    func testDurableAdmissionSteerAndInterruptSendExecutionGeneration() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture([
+            "action": .string("configure"),
+            "runtime_describe": .bool(true),
+            "durable_admission": .bool(true),
+            "create_sources": .array([.string("gui")])
+        ])
+        await store.connect()
+        XCTAssertTrue(client.usesDurableAdmission)
+
+        store.draft = "start durable turn"
+        await store.send()
+        let c = try XCTUnwrap(store.current)
+        XCTAssertNil(c.error)
+        XCTAssertEqual(c.executionGeneration, 1)
+
+        store.draft = "steer with generation"
+        await store.send()
+        XCTAssertNil(c.error)
+        XCTAssertEqual(c.messages.last?.deliveryStatus, DeliveryStatus.steerSubmitted.localizedTitle)
+
+        await store.interrupt(conversation: c)
+        XCTAssertNil(c.error)
+        try await eventually { !c.generating }
+
+        let report = try await fixture(["action": .string("stats")])
+        let submitReq = report["requests"].array.first { $0["method"].string == "prompt.submit" }
+        XCTAssertFalse(submitReq?["params"]["submission_id"].string.isEmpty ?? true)
+        let steerReq = report["requests"].array.last { $0["method"].string == "session.steer" }
+        XCTAssertEqual(steerReq?["params"]["execution_generation"], .number(1))
+        let interruptReq = report["requests"].array.last { $0["method"].string == "session.interrupt" }
+        XCTAssertEqual(interruptReq?["params"]["execution_generation"], .number(1))
+    }
+
+    func testDurableAdmissionStaleGenerationSteerFallsBackToQueuedPrompt() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        _ = try await fixture([
+            "action": .string("configure"),
+            "runtime_describe": .bool(true),
+            "durable_admission": .bool(true),
+            "create_sources": .array([.string("gui")])
+        ])
+        await store.connect()
+
+        store.draft = "first turn"
+        await store.send()
+        let c = try XCTUnwrap(store.current)
+        XCTAssertEqual(c.executionGeneration, 1)
+
+        _ = try await fixture(["action": .string("configure"), "complete_on_correction": .bool(true)])
+        store.draft = "follow up after turn ended"
+        await store.send()
+        XCTAssertNil(c.error)
+        XCTAssertEqual(c.messages.first { $0.text == "follow up after turn ended" }?.deliveryStatus, DeliveryStatus.submittedNextTurn.localizedTitle)
+        XCTAssertEqual(c.executionGeneration, 2)
+
+        let report = try await fixture(["action": .string("stats")])
+        let methods = report["requests"].array.suffix(2).map { $0["method"].string }
+        XCTAssertEqual(methods, ["session.steer", "prompt.submit"])
+        let fallbackSubmit = report["requests"].array.last
+        XCTAssertEqual(fallbackSubmit?["params"]["queued"], .bool(true))
+        XCTAssertFalse(fallbackSubmit?["params"]["submission_id"].string.isEmpty ?? true)
+    }
+
 }

@@ -28,6 +28,11 @@ enum JSON: Codable, Equatable, Sendable {
     var array: [JSON] { if case .array(let v) = self { return v }; return [] }
     var bool: Bool { if case .bool(let v) = self { return v }; return false }
     var number: Double { if case .number(let v) = self { return v }; return 0 }
+    var int: Int? {
+        guard case .number(let v) = self, v.isFinite, v.rounded(.towardZero) == v,
+              v >= Double(Int.min), v <= Double(Int.max) else { return nil }
+        return Int(v)
+    }
     var pretty: String { guard let data = try? JSONEncoder.pretty.encode(self) else { return "" }; return String(decoding: data, as: UTF8.self) }
 }
 extension JSONEncoder {
@@ -171,4 +176,4 @@ enum ConversationEntry: Identifiable {
 }
 struct Approval: Identifiable { let id: String; let params: JSON }
 struct ConversationKey: Hashable, Codable, Sendable { let service: String; let profile: String; let storedID: String }
-struct ClientError: LocalizedError { let message: String; var retryable = false; var httpStatus: Int? = nil; var rpcCode: Int? = nil; var errorDescription: String? { message } }
+struct ClientError: LocalizedError { let message: String; var retryable = false; var httpStatus: Int? = nil; var rpcCode: Int? = nil; var rpcReason: String? = nil; var errorDescription: String? { message } }

@@ -920,7 +920,11 @@ enum ConnectionStatus: Equatable {
             if navigation == originNavigation && selectedProfile == profile && selectedSession == c.key.storedID {
                 if draft == originalDraft { draft = "" } else { persistDraft() }
             }
-            do { _ = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: prompt, images: imageInputs)) }
+            let submissionID = client.usesDurableAdmission ? UUID().uuidString : nil
+            do {
+                let result = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: prompt, images: imageInputs, submissionID: submissionID))
+                if epoch == generation { c.noteExecutionGeneration(result["execution_generation"].int) }
+            }
             catch { guard epoch == generation else { return }; c.uncertain = true; c.error = L10n.tr("发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。", "Send outcome unknown: \(error.localizedDescription). Please check status; it will not resend automatically.") }
         } catch {
             // Roll back staged images if no prompt was attempted. Files are inert until referenced.
@@ -961,28 +965,31 @@ enum ConnectionStatus: Equatable {
         do {
             var status: DeliveryStatus?
             var preserveReply = true
-            if !queue {
+            if !queue, !(client.usesDurableAdmission && c.executionGeneration == nil) {
                 do {
-                    let result = try await client.execute(.followUp(.steer, profile: profile, runtimeID: runtime, text: text))
+                    let result = try await client.execute(.followUp(.steer, profile: profile, runtimeID: runtime, text: text, executionGeneration: c.executionGeneration))
                     guard epoch == generation else { return }
+                    c.noteExecutionGeneration(result["execution_generation"].int)
                     flushFrames()
                     switch result["status"].string {
                     case "queued": status = .steerSubmitted
                     case "rejected": break
                     default: throw ClientError(message: L10n.tr("服务返回了未知提交状态", "Server returned an unknown submission status"))
                     }
-                } catch let error as ClientError where error.rpcCode == -32601 || error.rpcCode == 4010 {
+                } catch let error as ClientError where error.rpcCode == -32601 || error.rpcCode == 4010 || (error.rpcCode == 4001 && (error.rpcReason == "stale_generation" || error.message == "stale_generation")) {
                     // A definite refusal permits queueing a separate turn.
                 }
             }
             guard epoch == generation else { return }
             if status == nil {
-                let result = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: text, queued: true))
+                let submissionID = client.usesDurableAdmission ? UUID().uuidString : nil
+                let result = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: text, queued: true, submissionID: submissionID))
                 guard epoch == generation else { return }
+                c.noteExecutionGeneration(result["execution_generation"].int)
                 flushFrames()
                 switch result["status"].string {
                 case "queued": status = .queuedNextTurn
-                case "streaming": status = .submittedNextTurn
+                case "streaming", "started": status = .submittedNextTurn
                 default: throw ClientError(message: L10n.tr("服务返回了未知排队状态", "Server returned an unknown queue status"))
                 }
                 preserveReply = result["status"].string == "queued"
@@ -1010,7 +1017,7 @@ enum ConnectionStatus: Equatable {
     }
     func interrupt(conversation: Conversation? = nil) async {
         guard let c = conversation ?? current, !c.inboxResult, let runtime = c.runtimeID, let client, c.key.service == client.service, conversations[c.key] === c else { return }
-        do { _ = try await client.execute(.interrupt(profile: c.key.profile, runtimeID: runtime)) }
+        do { _ = try await client.execute(.interrupt(profile: c.key.profile, runtimeID: runtime, executionGeneration: c.executionGeneration)) }
         catch { c.error = error.localizedDescription }
     }
     func approve(_ approval: Approval, conversation c: Conversation, choice: String) async {
@@ -1197,7 +1204,10 @@ enum ConnectionStatus: Equatable {
             }
             return
         }
-        if frame["method"].string == "event" { applyEvent(type: params["type"].string, payload: params["payload"], to: c) }
+        if frame["method"].string == "event" {
+            c.noteExecutionGeneration(params["execution_generation"].int ?? params["payload"]["execution_generation"].int)
+            applyEvent(type: params["type"].string, payload: params["payload"], to: c)
+        }
         else if frame["method"].string == "approval" {
             if !c.approvals.contains(where: { $0.id == frame["id"].string }) { c.approvals.append(Approval(id: frame["id"].string, params: params)) }
             notifyPendingApprovals(in: c)

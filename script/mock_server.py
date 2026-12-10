@@ -55,6 +55,7 @@ class Fixture:
         self.runtime_describe = False
         self.session_describe_error = False
         self.strict_create_params = False
+        self.durable_admission = False
         self.change_events = False
 
     async def control(self, request):
@@ -68,7 +69,7 @@ class Fixture:
             await self.display.control(body)
             self.native = body.get('native', self.native)
             self.create_sources = body.get('create_sources', self.create_sources)
-            for key in ('create_parameters', 'runtime_describe', 'session_describe_error', 'strict_create_params'):
+            for key in ('create_parameters', 'runtime_describe', 'session_describe_error', 'strict_create_params', 'durable_admission'):
                 if key in body:
                     setattr(self, key, body[key])
             self.change_events = body.get('change_events', self.change_events)
@@ -279,6 +280,8 @@ class Fixture:
             if self.create_parameters is not None:
                 session_create['parameters'] = self.create_parameters
             result = {'session_create': session_create}
+            if self.durable_admission:
+                result['capabilities'] = ['durable-admission-v1']
         elif method == 'session.describe':
             if self.session_describe_error:
                 await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': -32601, 'message': 'method not found'}})
@@ -287,6 +290,8 @@ class Fixture:
             if self.create_parameters is not None:
                 session_create['parameters'] = self.create_parameters
             result = {'session_create': session_create}
+            if self.durable_admission:
+                result['capabilities'] = ['durable-admission-v1']
         elif method == 'inbox.list':
             items = self.inbox_items.get(params['profile'], [])[:200]
             result = {'items': items, 'unread_count': sum(bool(i.get('unread')) for i in items)}
@@ -374,13 +379,28 @@ class Fixture:
             if self.correction_error is not None:
                 await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': self.correction_error, 'message': 'correction refused'}})
                 return
-            if self.complete_on_correction:
+            if self.durable_admission:
+                gen = params.get('execution_generation')
+                if type(gen) is not int:
+                    await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}})
+                    return
+                if self.complete_on_correction:
+                    self.complete_on_correction = False
+                    session['running'] = False
+                    await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
+                        'session_id': session['session_id'], 'type': 'message.complete', 'payload': {'text': 'original finished'}}})
+                if not session['running'] or gen != session.get('execution_generation'):
+                    await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': 4001, 'message': 'stale_generation', 'data': {'reason': 'stale_generation'}}})
+                    return
+            elif self.complete_on_correction:
                 self.complete_on_correction = False
                 session['running'] = False
                 await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'session_id': session['session_id'], 'type': 'message.complete', 'payload': {'text': 'original finished'}}})
             status = (self.correction_status if method == 'session.redirect' else self.steer_status) if session['running'] else 'rejected'
             result = {'status': status, 'text': params['text']}
+            if self.durable_admission and session.get('execution_generation') is not None:
+                result['execution_generation'] = session['execution_generation']
             if status != 'rejected':
                 session.setdefault('inflight', {}).setdefault('corrections', []).append(params['text'])
         elif method in ('image.attach_bytes', 'file.attach', 'image.detach'):
@@ -398,14 +418,27 @@ class Fixture:
         elif method == 'prompt.submit':
             await asyncio.sleep(self.submit_delay)
             session = next(s for s in self.sessions.values() if s['session_id'] == params['session_id'])
-            result = {'status': 'queued' if session['running'] and params.get('queued') else 'streaming'}
-            session = next(s for s in self.sessions.values() if s['session_id'] == params['session_id'])
+            if self.durable_admission:
+                submission_id = params.get('submission_id') or params.get('input_id')
+                if not isinstance(submission_id, str) or not submission_id:
+                    await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}})
+                    return
+                if session['running']:
+                    result = {'status': 'queued', 'execution_generation': None}
+                else:
+                    session['execution_generation'] = session.get('execution_generation', 0) + 1
+                    result = {'status': 'started', 'execution_generation': session['execution_generation']}
+            else:
+                result = {'status': 'queued' if session['running'] and params.get('queued') else 'streaming'}
             session['running'] = True
             session['messages'].append({'role': 'user', 'content': params['text']})
         elif method == 'approval.respond':
             result = {'resolved': 0 if params.get('request_id') == 'expired' else 1}
         elif method == 'session.interrupt':
             session = next(s for s in self.sessions.values() if s['session_id'] == params['session_id'])
+            if self.durable_admission and params.get('execution_generation') != session.get('execution_generation'):
+                await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'error': {'code': 4001, 'message': 'stale_generation', 'data': {'reason': 'stale_generation'}}})
+                return
             session['running'] = False
             await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {'session_id': session['session_id'], 'type': 'message.complete', 'payload': {'text': 'interrupted'}}})
         await ws.send_json({'jsonrpc': '2.0', 'id': frame['id'], 'result': result})

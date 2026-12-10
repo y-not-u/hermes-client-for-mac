@@ -22,11 +22,11 @@ enum HermesRPCRequest {
     case resumeSession(profile: String, sessionID: String)
     case modelOptions(profile: String, runtimeID: String?, refresh: Bool)
     case setModel(profile: String, runtimeID: String, choice: ModelChoice, confirmed: Bool)
-    case submitPrompt(profile: String, runtimeID: String, text: String, queued: Bool = false, images: [ImageInput] = [])
-    case followUp(FollowUpMethod, profile: String, runtimeID: String, text: String)
+    case submitPrompt(profile: String, runtimeID: String, text: String, queued: Bool = false, images: [ImageInput] = [], submissionID: String? = nil)
+    case followUp(FollowUpMethod, profile: String, runtimeID: String, text: String, executionGeneration: Int? = nil)
     case attach(profile: String, runtimeID: String, attachment: ComposerAttachment)
     case detachImage(profile: String, runtimeID: String, path: String)
-    case interrupt(profile: String, runtimeID: String)
+    case interrupt(profile: String, runtimeID: String, executionGeneration: Int? = nil)
     case approve(runtimeID: String, requestID: String, choice: String)
 
     var method: String {
@@ -41,7 +41,7 @@ enum HermesRPCRequest {
         case .modelOptions: return "model.options"
         case .setModel: return "config.set"
         case .submitPrompt: return "prompt.submit"
-        case .followUp(let method, _, _, _): return method.rawValue
+        case .followUp(let method, _, _, _, _): return method.rawValue
         case .attach(_, _, let attachment): return attachment.isImage ? "image.attach_bytes" : "file.attach"
         case .detachImage: return "image.detach"
         case .interrupt: return "session.interrupt"
@@ -74,17 +74,19 @@ enum HermesRPCRequest {
             params["key"] = .string("model"); params["value"] = .string(choice.switchValue)
             if confirmed { params["confirm_expensive_model"] = .bool(true) }
             return params
-        case .submitPrompt(let profile, let runtimeID, let text, let queued, let images):
+        case .submitPrompt(let profile, let runtimeID, let text, let queued, let images, let submissionID):
             var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
             params["text"] = .string(text)
             if queued { params["queued"] = .bool(true) }
+            if let submissionID, !submissionID.isEmpty { params["submission_id"] = .string(submissionID) }
             if !images.isEmpty {
                 params["attachments"] = .array(images.map { .object(["path": .string($0.path), "mime": .string($0.mimeType)]) })
             }
             return params
-        case .followUp(_, let profile, let runtimeID, let text):
+        case .followUp(_, let profile, let runtimeID, let text, let executionGeneration):
             var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
             params["text"] = .string(text)
+            if let executionGeneration { params["execution_generation"] = .number(Double(executionGeneration)) }
             return params
         case .attach(let profile, let runtimeID, let attachment):
             return Self.attachParams(
@@ -99,8 +101,10 @@ enum HermesRPCRequest {
             var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
             params["path"] = .string(path)
             return params
-        case .interrupt(let profile, let runtimeID):
-            return Self.sessionParams(profile: profile, runtimeID: runtimeID)
+        case .interrupt(let profile, let runtimeID, let executionGeneration):
+            var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
+            if let executionGeneration { params["execution_generation"] = .number(Double(executionGeneration)) }
+            return params
         case .approve(let runtimeID, let requestID, let choice):
             return ["session_id": .string(runtimeID), "request_id": .string(requestID), "choice": .string(choice)]
         }

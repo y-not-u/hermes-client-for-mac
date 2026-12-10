@@ -169,4 +169,25 @@ import XCTest
         XCTAssertEqual(HermesRPCRequest.describeRuntime.method, "runtime.describe")
         XCTAssertEqual(HermesRPCRequest.describeRuntime.params, [:])
     }
+
+    func testDurableAdmissionAndExecutionGenerationRequestParams() {
+        let legacySubmit = HermesRPCRequest.submitPrompt(profile: "a", runtimeID: "rt-1", text: "hi")
+        XCTAssertNil(legacySubmit.params["submission_id"])
+
+        let durableSubmit = HermesRPCRequest.submitPrompt(profile: "a", runtimeID: "rt-1", text: "hi", queued: true, submissionID: "sub-1")
+        XCTAssertEqual(durableSubmit.params["submission_id"], .string("sub-1"))
+        XCTAssertEqual(durableSubmit.params["queued"], .bool(true))
+
+        let legacySteer = HermesRPCRequest.followUp(.steer, profile: "a", runtimeID: "rt-1", text: "adjust")
+        XCTAssertNil(legacySteer.params["execution_generation"])
+
+        let fencedSteer = HermesRPCRequest.followUp(.steer, profile: "a", runtimeID: "rt-1", text: "adjust", executionGeneration: 3)
+        XCTAssertEqual(fencedSteer.params["execution_generation"], .number(3))
+
+        let legacyInterrupt = HermesRPCRequest.interrupt(profile: "a", runtimeID: "rt-1")
+        XCTAssertNil(legacyInterrupt.params["execution_generation"])
+
+        let fencedInterrupt = HermesRPCRequest.interrupt(profile: "a", runtimeID: "rt-1", executionGeneration: 3)
+        XCTAssertEqual(fencedInterrupt.params["execution_generation"], .number(3))
+    }
 }

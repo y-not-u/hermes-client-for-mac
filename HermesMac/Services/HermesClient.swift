@@ -4,6 +4,7 @@ import OSLog
 @MainActor final class HermesClient: HermesRPCExecuting {
     private(set) var createSource = "dashboard"
     private(set) var createCloseOnDisconnect: Bool? = false
+    private(set) var usesDurableAdmission = false
     private let mutationLogger = Logger(subsystem: "com.hermes.mac", category: "SessionMutation")
     private let connectionLogger = Logger(subsystem: "com.hermes.mac", category: "Inbox")
     let baseURL: URL
@@ -305,15 +306,19 @@ import OSLog
             // Older services do not advertise creation surfaces or parameter schemas; retain legacy defaults.
             createSource = "dashboard"
             createCloseOnDisconnect = false
+            usesDurableAdmission = false
             if let contract = try? await execute(.describeRuntime) {
-                applySessionCreateContract(contract, omitCloseOnDisconnectIfParametersMissing: true)
+                applyRuntimeContract(contract, omitCloseOnDisconnectIfParametersMissing: true)
             } else if let contract = try? await execute(.describeSession) {
-                applySessionCreateContract(contract, omitCloseOnDisconnectIfParametersMissing: false)
+                applyRuntimeContract(contract, omitCloseOnDisconnectIfParametersMissing: false)
             }
         }
         catch { disconnect(); throw ClientError(message: L10n.tr("WebSocket/协议连接失败：\(error.localizedDescription)。请核对 Hermes revision 与认证配置", "WebSocket/protocol connection failed: \(error.localizedDescription). Check your Hermes revision and authentication settings."), retryable: Self.isTransientConnectionError(error)) }
     }
-    private func applySessionCreateContract(_ contract: JSON, omitCloseOnDisconnectIfParametersMissing: Bool) {
+    private func applyRuntimeContract(_ contract: JSON, omitCloseOnDisconnectIfParametersMissing: Bool) {
+        if contract["capabilities"].array.contains(.string("durable-admission-v1")) {
+            usesDurableAdmission = true
+        }
         let create = contract["session_create"]
         if create["sources"].array.contains(.string("gui")) {
             createSource = "gui"
@@ -414,7 +419,12 @@ import OSLog
                     let authorityUnknown = frame["error"]["data"]["reason"].string == "unknown_method"
                     connectionLogger.notice("RPC -32601: authority_unknown_method_reason=\(authorityUnknown)")
                 }
-                finish(id, .failure(ClientError(message: frame["error"]["message"].string, rpcCode: code)))
+                let reason = frame["error"]["data"]["reason"].string
+                finish(id, .failure(ClientError(
+                    message: frame["error"]["message"].string,
+                    rpcCode: code,
+                    rpcReason: reason.isEmpty ? nil : reason
+                )))
             }
             else {
                 var result = frame["result"]

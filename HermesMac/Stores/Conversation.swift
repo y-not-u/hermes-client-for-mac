@@ -181,6 +181,7 @@ enum DeliveryStatus: Equatable {
     var loadingEpoch: UUID?
     var receivedAfter: Double = 0
     var historyReadAfter: Double = 0
+    @ObservationIgnored var executionGeneration: Int?
     var historyBacklog: [Message] = []
     var historyOffset = 0
     var hasOlder = false
@@ -201,6 +202,7 @@ enum DeliveryStatus: Equatable {
         let wasUncertain = uncertain
         runtimeID = json["session_id"].string
         receivedAfter = json["_responseOrdinal"].number
+        noteExecutionGeneration(json["execution_generation"].int)
         // A metadata-only resume must not erase the visible transcript. Its inflight
         // snapshot replaces the previous partial assistant rather than appending it twice.
         messages = history ?? (json["messages_omitted"].bool
@@ -354,6 +356,9 @@ enum DeliveryStatus: Equatable {
         pendingStream = ""
         lastStreamCommit = Date()
         appendStream(text)
+    }
+    func noteExecutionGeneration(_ generation: Int?) {
+        if let generation { executionGeneration = generation }
     }
     func begin(_ text: String, sentContent: SentMessageContent? = nil) {
         commitPendingStream()

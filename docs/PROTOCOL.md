@@ -46,17 +46,17 @@
 
 | 方法 | 参数与行为 |
 | --- | --- |
-| `runtime.describe` / `session.describe` | 无参数；优先调用 `runtime.describe`，失败时回退 `session.describe`（均失败保留 `source=dashboard` 与 `close_on_disconnect=false`）。`session_create.sources` 包含 `gui` 时选择 `gui`；`runtime.describe` 或返回非空 `session_create.parameters` 的 `session.describe` 中若未包含 `close_on_disconnect`，则新建会话时省略该字段 |
+| `runtime.describe` / `session.describe` | 无参数；优先调用 `runtime.describe`，失败时回退 `session.describe`（均失败保留 `source=dashboard` 与 `close_on_disconnect=false`）。`session_create.sources` 包含 `gui` 时选择 `gui`；`runtime.describe` 或返回非空 `session_create.parameters` 的 `session.describe` 中若未包含 `close_on_disconnect`，则新建会话时省略该字段；`capabilities` 包含 `durable-admission-v1` 时启用持久准入参数（`prompt.submit` 携带 `submission_id`） |
 | `session.create` | `profile`, 协商后的 `source=gui`（旧版 `dashboard`）, 仅在服务端能力包含 `close_on_disconnect` 或未提供参数契约的旧版服务上传 `close_on_disconnect=false` |
 | `inbox.list` | `profile`, `limit=200`；当前 profile 最新定时任务结果与 `unread_count` |
 | `inbox.read` | `profile`, 持久 `session_id`, `read`；返回 `session_id`, `unread` |
 | `session.resume` | `profile`, 持久 `session_id`, `omit_messages=true`；只获取运行状态、inflight 和待处理请求，不传输完整历史 |
-| `prompt.submit` | `profile`, 运行时 `session_id`, `text`；运行中的“完成后发送”额外传 `queued=true` |
+| `prompt.submit` | `profile`, 运行时 `session_id`, `text`；运行中的“完成后发送”额外传 `queued=true`；服务端声明 `durable-admission-v1` 时额外传 `submission_id`（UUID），并接受 `started` / `queued` 返回状态 |
 | `session.redirect` | `profile`, 运行时 `session_id`, `text`，取消当前模型请求并改向；普通追加不调用 |
-| `session.steer` | 相同参数，在下一工具边界注入补充要求 |
+| `session.steer` | `profile`, 运行时 `session_id`, `text`，在下一工具边界注入补充要求；当快照、回执或事件提供 `execution_generation` 时一并携带 |
 | `model.options` | `profile`，已打开会话额外传运行时 `session_id`；读取 `providers` 和当前 `model/provider`，手动刷新传 `refresh=true` |
 | `config.set` | `profile`, 运行时 `session_id`, `key=model`, `value=<model> --provider <slug> --session`；收到 `confirm_required` 时展示服务端提示，用户确认后才额外传 `confirm_expensive_model=true` |
-| `session.interrupt` | `profile`, 运行时 `session_id`，只停止目标任务 |
+| `session.interrupt` | `profile`, 运行时 `session_id`（已知 `execution_generation` 时一并携带），只停止目标任务 |
 | 服务端 `approval` 请求 | 卡片显示服务给出的选项；带 `params.request_id` 时调用 `approval.respond(session_id, request_id, choice)`，收到 `resolved > 0` 后移除卡片；无队列 ID 的旧请求使用原 JSON-RPC ID 和 `result.choice` 响应 |
 | 服务端 `clarify` 请求 | `params.questions` 为 1–5 个 `{qid, question, choices?, multi_select}`。卡片按题作答；单选/多选回 `choices` 原文，开放题与「其他」回自由文本，多选额外把答案编成 JSON 数组字符串。提交用原 JSON-RPC ID 回 `result={answers:{qid: string}, outcome:"submitted"}`；「取消本轮提问」回 `result={}`（服务端按 cancel-all 处理），不回 `-32601` |
 
@@ -64,7 +64,7 @@
 
 源码参考中的 `idempotency_key`（create）和 `inline_images`（resume）是可选扩展参数，但实测 Hermes 0.21.5 严格拒绝这些额外 RPC 参数。客户端统一省略它们，保持同一套请求；没有失败后切换协议或自动再次 create 的逻辑，也不依赖幂等键进行重试。
 
-同一 profile 下的不同会话可以并发发送和生成回答；提交中的互斥按会话隔离，某会话结果未知不阻止其他会话发送。会话列表按各自运行状态显示呼吸小蓝点，结果未知显示“待确认”，完成后清除运行标识，尚未查看的会话显示橘黄色边框，打开该会话后清除边框。运行中的当前会话可以继续发送补充消息。默认使用不取消当前模型请求的 `session.steer`，保留当前回答的流式归属；补充消息显示“已提交补充，等待执行边界”。服务在执行边界注入要求，本轮未消费的 steer 由服务安排续轮。仅收到 `rejected`、方法不存在（`-32601`）或不支持能力（`4010`）时以 `prompt.submit(queued=true)` 提交下一轮。显式“完成后发送”直接排队。普通追加不调用会取消当前模型请求的 `session.redirect`。严格拒绝扩展参数的老服务会显示提交失败并保留可恢复草稿，不退回普通 submit。超时、断线、未知响应不自动重发。接收状态不能保证模型已经采用。
+同一 profile 下的不同会话可以并发发送和生成回答；提交中的互斥按会话隔离，某会话结果未知不阻止其他会话发送。会话列表按各自运行状态显示呼吸小蓝点，结果未知显示“待确认”，完成后清除运行标识，尚未查看的会话显示橘黄色边框，打开该会话后清除边框。运行中的当前会话可以继续发送补充消息。默认使用不取消当前模型请求的 `session.steer`，保留当前回答的流式归属；补充消息显示“已提交补充，等待执行边界”。服务在执行边界注入要求，本轮未消费的 steer 由服务安排续轮。仅收到 `rejected`、方法不存在（`-32601`）、不支持能力（`4010`）或轮次过期（`4001 stale_generation`）时以 `prompt.submit(queued=true)` 提交下一轮。显式“完成后发送”直接排队。普通追加不调用会取消当前模型请求的 `session.redirect`。严格拒绝扩展参数的老服务会显示提交失败并保留可恢复草稿，不退回普通 submit。超时、断线、未知响应不自动重发。接收状态不能保证模型已经采用。
 
 `inflight.corrections` 用于恢复运行中补充消息。RPC 错误保留数值 code，仅以明确的拒绝判断后续接口尝试。
 
