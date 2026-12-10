@@ -477,7 +477,13 @@ class Fixture:
             session['running'] = True
             session['messages'].append({'role': 'user', 'content': params['text']})
         elif method == 'approval.respond':
-            result = {'resolved': 0 if params.get('request_id') == 'expired' else 1}
+            pid = params.get('prompt_id', '')
+            if pid == 'already':
+                result = {'status': 'already_resolved', 'prompt_id': pid}
+            elif pid == 'expired':
+                result = {'status': 'pending', 'prompt_id': pid}
+            else:
+                result = {'status': 'resolved', 'prompt_id': pid}
         elif method == 'session.interrupt':
             session = next(s for s in self.sessions.values() if s['session_id'] == params['session_id'])
             if self.durable_admission and params.get('execution_generation') != session.get('execution_generation'):

@@ -89,7 +89,7 @@ import XCTest
         XCTAssertTrue(c.clarifyRequests.isEmpty)
         XCTAssertEqual(c.approvals.map(\.id), ["approval-1"])
 
-        c.apply(type: "request.cancel", payload: .object(["id": .string("approval-1")]), visible: true)
+        c.apply(type: "approval.settled", payload: .object(["prompt_id": .string("approval-1")]), visible: true)
         XCTAssertTrue(c.approvals.isEmpty)
     }
 

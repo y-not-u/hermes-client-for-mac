@@ -828,8 +828,18 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         try await emit(a.key.storedID, type: "message.delta", text: "A partial")
         try await emit(b.key.storedID, type: "future.event", text: "ignored")
         _ = try await fixture(["action": .string("emit"), "stored_id": .string(a.key.storedID), "frame": .object([
-            "id": .string("approval-a"), "method": .string("approval"), "params": .object([
-                "command": .string("echo A"), "choices": .array([.string("once"), .string("deny")])])
+            "method": .string("event"),
+            "params": .object([
+                "type": .string("approval.request"),
+                "execution_generation": .number(1),
+                "payload": .object([
+                    "kind": .string("approval"),
+                    "prompt_id": .string("approval-a"),
+                    "execution_generation": .number(1),
+                    "command": .string("echo A"),
+                    "choices": .array([.string("once"), .string("deny")])
+                ])
+            ])
         ])])
         try await eventually { store.profileApproval("a") }
         XCTAssertFalse(store.profileApproval("b"))
@@ -850,7 +860,10 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertFalse(store.profileUnread("a"))
         XCTAssertEqual(a.messages.map(\.text), ["A question", "A complete"])
         let stats = try await fixture(["action": .string("stats")])
-        XCTAssertEqual(stats["responses"].array.first?["result"]["choice"].string, "deny")
+        let approvalCalls = stats["requests"].array.filter { $0["method"].string == "approval.respond" }
+        XCTAssertEqual(approvalCalls.count, 1)
+        XCTAssertEqual(approvalCalls.first?["params"]["prompt_id"].string, "approval-a")
+        XCTAssertEqual(approvalCalls.first?["params"]["choice"].string, "deny")
         XCTAssertEqual(stats["requests"].array.filter { $0["method"].string == "prompt.submit" }.count, 2)
     }
 
@@ -861,8 +874,10 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.send()
         let conversation = try XCTUnwrap(store.current)
         for choice in ["once", "session", "deny"] {
-            let approval = Approval(id: "srq-\(choice)", params: .object([
-                "request_id": .string("queue-\(choice)"),
+            let approval = Approval(id: "apr-\(choice)", params: .object([
+                "kind": .string("approval"),
+                "prompt_id": .string("prompt-\(choice)"),
+                "execution_generation": .number(5),
                 "choices": .array([.string(choice)])
             ]))
             conversation.approvals.append(approval)
@@ -871,8 +886,11 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
             XCTAssertTrue(conversation.submittingApprovals.isEmpty)
             XCTAssertNil(conversation.approvalErrors[approval.id])
         }
-        let expired = Approval(id: "srq-expired", params: .object([
-            "request_id": .string("expired"), "choices": .array([.string("once")])
+        let expired = Approval(id: "expired", params: .object([
+            "kind": .string("approval"),
+            "prompt_id": .string("expired"),
+            "execution_generation": .number(5),
+            "choices": .array([.string("once")])
         ]))
         conversation.approvals.append(expired)
         await store.approve(expired, conversation: conversation, choice: "once")
@@ -882,9 +900,102 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         let stats = try await fixture(["action": .string("stats")])
         let calls = stats["requests"].array.filter { $0["method"].string == "approval.respond" }
         XCTAssertEqual(calls.count, 4)
-        XCTAssertEqual(calls.first?["params"]["request_id"].string, "queue-once")
+        XCTAssertEqual(calls.first?["params"]["prompt_id"].string, "prompt-once")
+        XCTAssertEqual(calls.first?["params"]["execution_generation"].int, 5)
+        XCTAssertEqual(calls.first?["params"]["profile"].string, conversation.key.profile)
         XCTAssertEqual(calls.first?["params"]["session_id"].string, conversation.runtimeID)
         XCTAssertTrue(stats["responses"].array.isEmpty)
+    }
+
+    func testCanonicalApprovalRequestEventNotifiesAndRespondsWithPromptID() async throws {
+        var notifications: [ConversationKey] = []
+        let (store, client, defaults, name) = try await prepare(onApprovalRequested: { key, _, _ in
+            notifications.append(key)
+        })
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "upgrade and restart"
+        await store.send()
+        let conversation = try XCTUnwrap(store.current)
+
+        _ = try await fixture(["action": .string("emit"), "stored_id": .string(conversation.key.storedID), "frame": .object([
+            "method": .string("event"),
+            "params": .object([
+                "type": .string("approval.request"),
+                "execution_generation": .number(7),
+                "payload": .object([
+                    "kind": .string("approval"),
+                    "prompt_id": .string("apr-upgrade"),
+                    "execution_generation": .number(7),
+                    "command": .string("hermes upgrade && systemctl restart hermes"),
+                    "description": .string("Upgrade and restart Hermes"),
+                    "choices": .array([.string("once"), .string("session"), .string("deny")])
+                ])
+            ])
+        ])])
+        try await eventually { conversation.approvals.map(\.id) == ["apr-upgrade"] }
+        XCTAssertEqual(notifications, [conversation.key])
+        XCTAssertTrue(store.profileApproval(conversation.key.profile))
+
+        let approval = try XCTUnwrap(conversation.approvals.first)
+        await store.approve(approval, conversation: conversation, choice: "once")
+        XCTAssertTrue(conversation.approvals.isEmpty)
+        XCTAssertNil(conversation.approvalErrors[approval.id])
+
+        // Already-resolved status also clears the card cleanly; approval.settled removes an unanswered card.
+        _ = try await fixture(["action": .string("emit"), "stored_id": .string(conversation.key.storedID), "frame": .object([
+            "method": .string("event"),
+            "params": .object([
+                "type": .string("approval.request"),
+                "execution_generation": .number(7),
+                "payload": .object([
+                    "kind": .string("approval"),
+                    "prompt_id": .string("already"),
+                    "execution_generation": .number(7),
+                    "command": .string("echo done"),
+                    "choices": .array([.string("once"), .string("deny")])
+                ])
+            ])
+        ])])
+        try await eventually { conversation.approvals.map(\.id) == ["already"] }
+        await store.approve(try XCTUnwrap(conversation.approvals.first), conversation: conversation, choice: "once")
+        XCTAssertTrue(conversation.approvals.isEmpty)
+
+        _ = try await fixture(["action": .string("emit"), "stored_id": .string(conversation.key.storedID), "frame": .object([
+            "method": .string("event"),
+            "params": .object([
+                "type": .string("approval.request"),
+                "execution_generation": .number(7),
+                "payload": .object([
+                    "kind": .string("approval"),
+                    "prompt_id": .string("apr-timeout"),
+                    "execution_generation": .number(7),
+                    "command": .string("echo timeout"),
+                    "choices": .array([.string("once"), .string("deny")])
+                ])
+            ])
+        ])])
+        try await eventually { conversation.approvals.map(\.id) == ["apr-timeout"] }
+        _ = try await fixture(["action": .string("emit"), "stored_id": .string(conversation.key.storedID), "frame": .object([
+            "method": .string("event"),
+            "params": .object([
+                "type": .string("approval.settled"),
+                "payload": .object([
+                    "prompt_id": .string("apr-timeout"),
+                    "execution_generation": .number(7)
+                ])
+            ])
+        ])])
+        try await eventually { conversation.approvals.isEmpty }
+
+        let stats = try await fixture(["action": .string("stats")])
+        let calls = stats["requests"].array.filter { $0["method"].string == "approval.respond" }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0]["params"]["profile"].string, conversation.key.profile)
+        XCTAssertEqual(calls[0]["params"]["session_id"].string, conversation.runtimeID)
+        XCTAssertEqual(calls[0]["params"]["execution_generation"].int, 7)
+        XCTAssertEqual(calls[0]["params"]["prompt_id"].string, "apr-upgrade")
+        XCTAssertEqual(calls[0]["params"]["choice"].string, "once")
+        XCTAssertEqual(calls[1]["params"]["prompt_id"].string, "already")
     }
 
     private func clarifyQuestions() -> JSON {

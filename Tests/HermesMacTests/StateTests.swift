@@ -97,9 +97,13 @@ import AppKit
         var notifications: [(ConversationKey, String, String)] = []
         let store = AppStore(isAppActive: { active }, onApprovalRequested: { notifications.append(($0, $1, $2)) })
         let c = Conversation(key: ConversationKey(service: "local", profile: "a", storedID: "stored"))
-        let request = JSON.object(["id": .string("approval-1"), "method": .string("approval"),
-            "params": .object(["description": .string("Run command")])])
-        let snapshot = JSON.object(["session_id": .string("runtime"), "open_requests": .array([request])])
+        let prompt = JSON.object([
+            "kind": .string("approval"),
+            "prompt_id": .string("approval-1"),
+            "execution_generation": .number(1),
+            "description": .string("Run command")
+        ])
+        let snapshot = JSON.object(["session_id": .string("runtime"), "prompts": .array([prompt])])
         c.snapshot(snapshot)
         store.notifyPendingApprovals(in: c)
         XCTAssertEqual(notifications.count, 1)
@@ -690,12 +694,97 @@ import AppKit
             "session_id": .string("runtime"), "running": .bool(true),
             "messages": .array([.object(["role": .string("system"), "content": .string("hidden")])]),
             "inflight": .object(["user": .string("question"), "assistant": .string("partial")]),
-            "open_requests": .array([.object(["id": .string("approval"), "method": .string("approval"), "params": .object([:])])])
+            "prompts": .array([.object([
+                "kind": .string("approval"),
+                "prompt_id": .string("approval"),
+                "execution_generation": .number(1)
+            ])])
         ]))
         XCTAssertEqual(c.runtimeID, "runtime")
         XCTAssertEqual(c.messages.map(\.text), ["question", "partial"])
         XCTAssertTrue(c.generating)
         XCTAssertEqual(c.approvals.map(\.id), ["approval"])
+    }
+
+    func testCanonicalApprovalEventsAndSnapshotPrompts() {
+        let c = Conversation(key: ConversationKey(service: "local", profile: "a", storedID: "stored"))
+        c.snapshot(.object([
+            "session_id": .string("runtime"),
+            "running": .bool(true),
+            "execution_generation": .number(3),
+            "prompts": .array([
+                .object([
+                    "kind": .string("approval"),
+                    "prompt_id": .string("apr-1"),
+                    "execution_generation": .number(3),
+                    "command": .string("brew upgrade && sudo reboot"),
+                    "description": .string("Upgrade and restart"),
+                    "choices": .array([.string("once"), .string("deny")])
+                ]),
+                .object([
+                    "kind": .string("clarify"),
+                    "prompt_id": .string("clr-1"),
+                    "execution_generation": .number(3)
+                ])
+            ])
+        ]))
+        XCTAssertEqual(c.approvals.map(\.id), ["apr-1"])
+        XCTAssertEqual(c.approvals.first?.promptID, "apr-1")
+        XCTAssertEqual(c.approvals.first?.executionGeneration, 3)
+        XCTAssertEqual(c.approvals.first?.kind, .command)
+        XCTAssertEqual(c.approvals.first?.commandText, "brew upgrade && sudo reboot")
+
+        // Duplicate approval.request event for the same prompt_id is ignored.
+        c.apply(type: "approval.request", payload: .object([
+            "kind": .string("approval"),
+            "prompt_id": .string("apr-1"),
+            "execution_generation": .number(3),
+            "command": .string("brew upgrade && sudo reboot"),
+            "choices": .array([.string("once"), .string("deny")])
+        ]), visible: true)
+        XCTAssertEqual(c.approvals.count, 1)
+
+        // Second approval.request appends; approval.settled removes only the matching prompt.
+        c.apply(type: "approval.request", payload: .object([
+            "kind": .string("approval"),
+            "prompt_id": .string("apr-2"),
+            "execution_generation": .number(4),
+            "command": .string("systemctl restart hermes"),
+            "choices": .array([.string("once"), .string("session"), .string("deny")])
+        ]), visible: true)
+        XCTAssertEqual(c.approvals.map(\.id), ["apr-1", "apr-2"])
+        XCTAssertEqual(c.executionGeneration, 4)
+
+        c.approvalErrors["apr-1"] = "transient"
+        c.apply(type: "approval.settled", payload: .object([
+            "prompt_id": .string("apr-1"),
+            "execution_generation": .number(3)
+        ]), visible: true)
+        XCTAssertEqual(c.approvals.map(\.id), ["apr-2"])
+        XCTAssertNil(c.approvalErrors["apr-1"])
+
+        c.apply(type: "approval.cancelled", payload: .object([
+            "reason": .string("interrupt"),
+            "cancelled_count": .number(1),
+            "request_ids": .array([.string("apr-2")])
+        ]), visible: true)
+        XCTAssertTrue(c.approvals.isEmpty)
+
+        let req = HermesRPCRequest.approve(
+            profile: "a",
+            runtimeID: "runtime",
+            executionGeneration: 4,
+            promptID: "apr-2",
+            choice: "once"
+        )
+        XCTAssertEqual(req.method, "approval.respond")
+        XCTAssertEqual(req.params, [
+            "profile": .string("a"),
+            "session_id": .string("runtime"),
+            "execution_generation": .number(4),
+            "prompt_id": .string("apr-2"),
+            "choice": .string("once")
+        ])
     }
     func testUnconfirmedMessageCannotBeRecoveredWhileServerIsRunning() {
         let c = Conversation(key: ConversationKey(service: "local", profile: "a", storedID: "stored"))

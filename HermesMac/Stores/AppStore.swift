@@ -734,7 +734,7 @@ enum ConnectionStatus: Equatable {
             c.snapshot(snapshot, history: history)
             if let historyError, c.error == nil { c.error = historyError }
             bind(c)
-            for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "approval" && request["method"].string != "clarify" && request["method"].string != "secret" && request["method"].string != "sudo" {
+            for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "clarify" && request["method"].string != "secret" && request["method"].string != "sudo" {
                 try? await client.respond(id: request["id"].string)
             }
         } catch {
@@ -1032,17 +1032,23 @@ enum ConnectionStatus: Equatable {
         c.approvalErrors.removeValue(forKey: approval.id)
         defer { c.submittingApprovals.remove(approval.id); pruneConversationCache() }
         do {
-            let requestID = approval.params["request_id"].string
-            if !requestID.isEmpty, let runtime = c.runtimeID {
-                let result = try await client.execute(.approve(runtimeID: runtime, requestID: requestID, choice: choice))
-                guard epoch == generation else { return }
-                guard result["resolved"].number > 0 || result["resolved"] == .bool(true) else {
-                    throw ClientError(message: L10n.tr("服务端未确认此审批，请查询会话状态后重试", "Server did not confirm this approval. Please check session status and try again."))
-                }
-            } else {
-                try await client.respond(id: approval.id, result: .object(["choice": .string(choice)]))
+            let promptID = approval.promptID.isEmpty ? approval.id : approval.promptID
+            guard let runtime = c.runtimeID, !promptID.isEmpty,
+                  let executionGeneration = approval.executionGeneration ?? c.executionGeneration else {
+                throw ClientError(message: L10n.tr("审批上下文不完整，请查询会话状态后重试", "Approval context is incomplete. Please check session status and try again."))
             }
+            let result = try await client.execute(.approve(
+                profile: c.key.profile,
+                runtimeID: runtime,
+                executionGeneration: executionGeneration,
+                promptID: promptID,
+                choice: choice
+            ))
             guard epoch == generation else { return }
+            let status = result["status"].string
+            guard status == "resolved" || status == "already_resolved" else {
+                throw ClientError(message: L10n.tr("服务端未确认此审批，请查询会话状态后重试", "Server did not confirm this approval. Please check session status and try again."))
+            }
             c.approvals.removeAll { $0.id == approval.id }
         } catch {
             guard epoch == generation else { return }
@@ -1303,10 +1309,6 @@ enum ConnectionStatus: Equatable {
         if frame["method"].string == "event" {
             c.noteExecutionGeneration(params["execution_generation"].int ?? params["payload"]["execution_generation"].int)
             applyEvent(type: params["type"].string, payload: params["payload"], to: c)
-        }
-        else if frame["method"].string == "approval" {
-            if !c.approvals.contains(where: { $0.id == frame["id"].string }) { c.approvals.append(Approval(id: frame["id"].string, params: params)) }
-            notifyPendingApprovals(in: c)
         } else if frame["method"].string == "clarify" {
             guard let request = ClarifyRequest(frame) else {
                 guard !c.inboxResult else { return }
@@ -1359,6 +1361,9 @@ enum ConnectionStatus: Equatable {
         let wasGenerating = conversation.generating
         let active = isAppActive()
         conversation.apply(type: type, payload: payload, visible: active && visibleConversationKey == conversation.key)
+        if type == "approval.request" {
+            notifyPendingApprovals(in: conversation)
+        }
         if type == "message.complete", wasGenerating, conversation.error == nil {
             refreshSessionTitle(for: conversation.key)
         }

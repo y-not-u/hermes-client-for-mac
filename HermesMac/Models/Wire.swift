@@ -200,6 +200,13 @@ struct Approval: Identifiable {
     var labelText: String { params["label"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
     var riskText: String { params["risk"].string.trimmingCharacters(in: .whitespacesAndNewlines) }
     var choices: [String] { params["choices"].array.map(\.string).filter { !$0.isEmpty } }
+    var promptID: String { params["prompt_id"].string }
+    var executionGeneration: Int? { params["execution_generation"].int }
+
+    func matches(identifier: String) -> Bool {
+        guard !identifier.isEmpty else { return false }
+        return id == identifier || promptID == identifier
+    }
 }
 struct ConversationKey: Hashable, Codable, Sendable { let service: String; let profile: String; let storedID: String }
 struct ClientError: LocalizedError { let message: String; var retryable = false; var httpStatus: Int? = nil; var rpcCode: Int? = nil; var rpcReason: String? = nil; var errorDescription: String? { message } }

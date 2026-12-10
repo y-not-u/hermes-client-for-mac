@@ -27,7 +27,7 @@ enum HermesRPCRequest {
     case attach(profile: String, runtimeID: String, attachment: ComposerAttachment)
     case detachImage(profile: String, runtimeID: String, path: String)
     case interrupt(profile: String, runtimeID: String, executionGeneration: Int? = nil)
-    case approve(runtimeID: String, requestID: String, choice: String)
+    case approve(profile: String, runtimeID: String, executionGeneration: Int, promptID: String, choice: String)
 
     var method: String {
         switch self {
@@ -105,8 +105,12 @@ enum HermesRPCRequest {
             var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
             if let executionGeneration { params["execution_generation"] = .number(Double(executionGeneration)) }
             return params
-        case .approve(let runtimeID, let requestID, let choice):
-            return ["session_id": .string(runtimeID), "request_id": .string(requestID), "choice": .string(choice)]
+        case .approve(let profile, let runtimeID, let executionGeneration, let promptID, let choice):
+            var params = Self.sessionParams(profile: profile, runtimeID: runtimeID)
+            params["execution_generation"] = .number(Double(executionGeneration))
+            params["prompt_id"] = .string(promptID)
+            params["choice"] = .string(choice)
+            return params
         }
     }
 

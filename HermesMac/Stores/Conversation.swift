@@ -238,9 +238,14 @@ enum DeliveryStatus: Equatable {
             }
         }
         if !corrections.isEmpty { streamID = nil }
-        for frame in json["open_requests"].array where frame["method"].string == "approval" {
-            approvals.append(Approval(id: frame["id"].string, params: frame["params"]))
+        for prompt in json["prompts"].array where prompt["kind"].string == "approval" {
+            let promptID = prompt["prompt_id"].string
+            guard !promptID.isEmpty else { continue }
+            appendApprovalIfMissing(Approval(id: promptID, params: prompt))
         }
+        let liveApprovals = Set(approvals.map(\.id))
+        submittingApprovals.formIntersection(liveApprovals)
+        approvalErrors = approvalErrors.filter { liveApprovals.contains($0.key) }
         // A reconnect replay re-delivers unanswered clarify requests the same way; keep any
         // answer the user already staged for the same request id.
         let stagedClarify = clarifyRequests
@@ -451,7 +456,7 @@ enum DeliveryStatus: Equatable {
                 }
             }
             streamID = nil; activityID = nil; generating = false; uncertain = false; unread = !visible
-            approvals = []; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; secretRequests = []; submittingSecrets = []; secretErrors = [:]; sudoRequests = []; submittingSudo = []; sudoErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
+            approvals = []; submittingApprovals = []; approvalErrors = [:]; clarifyRequests = []; submittingClarify = []; clarifyErrors = [:]; secretRequests = []; submittingSecrets = []; secretErrors = [:]; sudoRequests = []; submittingSudo = []; sudoErrors = [:]; error = payload["error"].string.isEmpty ? nil : payload["error"].string
         case "error": error = payload["message"].string; generating = false
         case "tool.start":
             let id = payload["tool_id"].string
@@ -476,11 +481,26 @@ enum DeliveryStatus: Equatable {
                     break
                 }
             }
+        case "approval.request":
+            let promptID = payload["prompt_id"].string
+            guard !promptID.isEmpty else { break }
+            noteExecutionGeneration(payload["execution_generation"].int)
+            appendApprovalIfMissing(Approval(id: promptID, params: payload))
+        case "approval.settled":
+            removeApprovals(matching: [payload["prompt_id"].string])
+        case "approval.cancelled":
+            let ids = payload["request_ids"].array.map(\.string).filter { !$0.isEmpty }
+            if !ids.isEmpty {
+                removeApprovals(matching: ids)
+            } else if payload["cancelled_count"].number > 0 {
+                approvals = []
+                submittingApprovals = []
+                approvalErrors = [:]
+            }
         case "request.cancel":
             // The server withdraws one open request (`payload={id, method, reason}`); match on the id
-            // so a clarify cancel never tears down an approval card (and vice versa).
+            // so cancelling one card never tears down another.
             let id = payload["id"].string
-            approvals.removeAll { $0.id == id }
             clarifyRequests.removeAll { $0.id == id }
             submittingClarify.remove(id)
             clarifyErrors.removeValue(forKey: id)
@@ -492,5 +512,23 @@ enum DeliveryStatus: Equatable {
             sudoErrors.removeValue(forKey: id)
         default: break
         }
+    }
+
+    func appendApprovalIfMissing(_ approval: Approval) {
+        guard !approval.id.isEmpty else { return }
+        let keys = [approval.id, approval.promptID].filter { !$0.isEmpty }
+        guard !approvals.contains(where: { existing in keys.contains(where: { existing.matches(identifier: $0) }) }) else { return }
+        approvals.append(approval)
+    }
+
+    private func removeApprovals(matching identifiers: [String]) {
+        let valid = identifiers.filter { !$0.isEmpty }
+        guard !valid.isEmpty else { return }
+        let removedIDs = approvals.filter { approval in valid.contains(where: { approval.matches(identifier: $0) }) }.map(\.id)
+        guard !removedIDs.isEmpty else { return }
+        let removedSet = Set(removedIDs)
+        approvals.removeAll { removedSet.contains($0.id) }
+        submittingApprovals.subtract(removedSet)
+        approvalErrors = approvalErrors.filter { !removedSet.contains($0.key) }
     }
 }

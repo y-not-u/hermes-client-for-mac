@@ -57,12 +57,12 @@
 | `model.options` | `profile`，已打开会话额外传运行时 `session_id`；读取 `providers` 和当前 `model/provider`，手动刷新传 `refresh=true` |
 | `config.set` | `profile`, 运行时 `session_id`, `key=model`, `value=<model> --provider <slug> --session`；收到 `confirm_required` 时展示服务端提示，用户确认后才额外传 `confirm_expensive_model=true` |
 | `session.interrupt` | `profile`, 运行时 `session_id`（已知 `execution_generation` 时一并携带），只停止目标任务 |
-| 服务端 `approval` 请求 | 卡片按 `kind`（`command` / `access` / `network`）展示 `description`、`risk`、`command`、`path`（含 `access` 读写级别）或 `host`/`label`，以及服务给出的 `choices`（`deny` / `once` / `session` / `always`）；带 `params.request_id` 时调用 `approval.respond(session_id, request_id, choice)`，收到 `resolved > 0` 后移除卡片；无队列 ID 的旧请求使用原 JSON-RPC ID 和 `result.choice` 响应 |
+| `approval.request` 事件 / `approval.respond` | 服务端通过 `event` + `params.type=approval.request` 下发审批（重连走 `session.resume.prompts` 中 `kind=approval` 项，结算/取消走 `approval.settled` 与 `approval.cancelled`）；卡片按 `kind`（`command` / `access` / `network`）展示 `description`、`risk`、`command`、`path`（含 `access` 读写级别）或 `host`/`label`，以及服务给出的 `choices`（`deny` / `once` / `session` / `always`）；响应调用 `approval.respond(profile, session_id, execution_generation, prompt_id, choice)`，收到 `status=resolved` 或 `already_resolved` 后移除卡片 |
 | 服务端 `clarify` 请求 | `params.questions` 为 1–5 个 `{qid, question, choices?, multi_select}`。卡片按题作答；单选/多选回 `choices` 原文，开放题与「其他」回自由文本，多选额外把答案编成 JSON 数组字符串。提交用原 JSON-RPC ID 回 `result={answers:{qid: string}, outcome:"submitted"}`；「取消本轮提问」回 `result={}`（服务端按 cancel-all 处理），不回 `-32601` |
 | 服务端 `secret` 请求 | `params` 含 `env_var` 与 `prompt`。卡片使用掩码输入框采集密钥（输入值仅保存在视图临时状态，不落盘、不写日志）；提交用原 JSON-RPC ID 回 `result={value: "<secret>"}`，跳过回 `result={value: ""}`；`request.cancel` 与 `session.resume.open_requests` 按 id 同步生命周期 |
 | 服务端 `sudo` 请求 | `params` 含脱敏后的 `command`（及可选 `description`）。卡片展示命令并使用掩码输入框采集密码（密码仅保存在视图临时状态，不落盘、不写日志）；提交用原 JSON-RPC ID 回 `result={value: "<password>"}`，取消回 `result={value: ""}`（服务端按拒绝提权处理）；`request.cancel` 与 `session.resume.open_requests` 按 id 同步生命周期 |
 
-`clarify`、`secret`、`sudo` 与 `approval` 同属服务端→客户端阻塞请求族，回答前 agent 线程停在同一处等待。服务端只有在连接声明过 `client.capabilities {server_requests: true}` 时才发送这类请求，未声明会直接跳过并让工具拿到 `outcome=undelivered`；因此客户端不得在未实现对应方法时声明该能力。请求的 id 形如 `srq-<12 hex>`，与客户端自造的 `mac-` 前缀 ID 不冲突。撤回走全局 `event` + `params.type=request.cancel`，`payload={id, method, reason}`，按 id 移除对应卡片（审批与澄清互不影响）。重连时 `session.resume` 的 `open_requests` 会重新投递仍未回答的请求，快照携带该字段时以它为准：不在其中的卡片视为已被回答或撤回。`choices` 里首项带 `(Recommended)` 后缀，属于展示标记，回包前需去掉，否则会污染 `user_response`。多选答案在工具侧由 JSON 数组字符串解码，跳过某题发 `null`。服务端另有 `clarify.lock`（逐题加锁，`{request_id, question_id, answer}` → `{status, remaining}`），本客户端不做提前加锁，只在最后一次性提交整组答案。
+`clarify`、`secret`、`sudo` 属服务端→客户端阻塞请求族，回答前 agent 线程停在同一处等待。服务端只有在连接声明过 `client.capabilities {server_requests: true}` 时才发送这类请求，未声明会直接跳过并让工具拿到 `outcome=undelivered`；因此客户端不得在未实现对应方法时声明该能力。请求的 id 形如 `srq-<12 hex>`，与客户端自造的 `mac-` 前缀 ID 不冲突。撤回走全局 `event` + `params.type=request.cancel`，`payload={id, method, reason}`，按 id 移除对应卡片。重连时 `session.resume` 的 `open_requests` 会重新投递仍未回答的请求，快照携带该字段时以它为准：不在其中的卡片视为已被回答或撤回。`choices` 里首项带 `(Recommended)` 后缀，属于展示标记，回包前需去掉，否则会污染 `user_response`。多选答案在工具侧由 JSON 数组字符串解码，跳过某题发 `null`。服务端另有 `clarify.lock`（逐题加锁，`{request_id, question_id, answer}` → `{status, remaining}`），本客户端不做提前加锁，只在最后一次性提交整组答案。
 
 源码参考中的 `idempotency_key`（create）和 `inline_images`（resume）是可选扩展参数，但实测 Hermes 0.21.5 严格拒绝这些额外 RPC 参数。客户端统一省略它们，保持同一套请求；没有失败后切换协议或自动再次 create 的逻辑，也不依赖幂等键进行重试。
 
@@ -72,7 +72,7 @@
 
 持久 ID 与运行时 ID 分开维护。会话归属键为 `(service, profile, storedID)`；事件 `params.session_id` 通过运行时路由表归属该键。切换界面不改变路由。每次连接建立新 generation，旧连接和迟到 REST 回包不能修改新服务状态。绑定运行时 ID 前到达的事件有数量受限的缓冲。
 
-事件以 `method=event`、`params.type` 和 `params.payload` 传输。客户端处理 `message.start/delta/interim/complete`、`tool.start/complete`、`error`、`request.cancel`；未知事件忽略。未知服务端请求返回 JSON-RPC `-32601` 并提示不支持，不批准工具。流式更新约 40 ms 合并刷新，空闲时没有持续高频轮询。
+事件以 `method=event`、`params.type` 和 `params.payload` 传输。客户端处理 `message.start/delta/interim/complete`、`tool.start/complete`、`approval.request/settled/cancelled`、`error`、`request.cancel`；未知事件忽略。未知服务端请求返回 JSON-RPC `-32601` 并提示不支持，不批准工具。流式更新约 40 ms 合并刷新，空闲时没有持续高频轮询。
 
 ## 恢复与数据
 
