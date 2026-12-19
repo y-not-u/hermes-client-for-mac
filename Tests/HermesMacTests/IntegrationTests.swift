@@ -179,6 +179,112 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         try await eventually { store.sessions[conversation.key.profile]?.first(where: { $0.id == id })?.title == id }
     }
 
+    func testSessionTitleEventUpdatesVisibleAndPinnedTitleImmediately() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "temporary prompt title"; await store.send()
+        let conversation = try XCTUnwrap(store.current)
+        let id = conversation.key.storedID
+        let profile = conversation.key.profile
+        let row = try XCTUnwrap(store.sessions[profile]?.first(where: { $0.id == id }))
+        store.toggleSessionPin(row, profile: profile)
+        XCTAssertTrue(conversation.generating)
+
+        // Stage 1 / stored-ID push (`session.title` with stored key in payload).
+        _ = try await fixture([
+            "action": .string("global_event"),
+            "type": .string("session.title"),
+            "session_id": .string(""),
+            "payload": .object(["session_id": .string(id), "title": .string("阶段一标题")])
+        ])
+        try await eventually(timeout: 1.5) {
+            store.sessions[profile]?.first(where: { $0.id == id })?.title == "阶段一标题"
+                && store.local.state(store.service).pinnedSessions?[profile]?.first(where: { $0.id == id })?.title == "阶段一标题"
+        }
+
+        // Stage 2 / runtime-routed push (`session.title` with runtime session_id).
+        _ = try await fixture([
+            "action": .string("emit"),
+            "stored_id": .string(id),
+            "frame": .object([
+                "method": .string("event"),
+                "params": .object([
+                    "type": .string("session.title"),
+                    "payload": .object(["session_id": .string(id), "title": .string("总结后的标题")])
+                ])
+            ])
+        ])
+        try await eventually(timeout: 1.5) {
+            store.sessions[profile]?.first(where: { $0.id == id })?.title == "总结后的标题"
+                && store.displayedSessions(profile: profile).first(where: { $0.id == id })?.title == "总结后的标题"
+        }
+    }
+
+    func testSessionsChangedSilentlyRefreshesChatTitlesAndPreservesEmptyServerTitle() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "代理平台 fs.vatery.com 后台是什么"; await store.send()
+        let conversation = try XCTUnwrap(store.current)
+        let id = conversation.key.storedID
+        let profile = conversation.key.profile
+
+        // While the server DB still has an empty title, sessions.changed must not regress to "Untitled Session".
+        _ = try await fixture(["action": .string("set_title"), "stored_id": .string(id), "title": .string("")])
+        let beforeReads = try await fixture(["action": .string("stats")])["session_reads"].array.count
+        _ = try await fixture(["action": .string("global_event"), "type": .string("sessions.changed")])
+        let deadline = Date().addingTimeInterval(3)
+        var readCompleted = false
+        while !readCompleted, Date() < deadline {
+            let stats = try await fixture(["action": .string("stats")])
+            readCompleted = stats["session_reads"].array.count > beforeReads
+            if !readCompleted { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        XCTAssertTrue(readCompleted)
+        XCTAssertEqual(store.sessions[profile]?.first(where: { $0.id == id })?.title, "代理平台 fs.vatery.com 后台是什么")
+        XCTAssertFalse(store.listLoading)
+
+        // Once auto-title writes the summarized title, sessions.changed refreshes it while still generating.
+        _ = try await fixture(["action": .string("set_title"), "stored_id": .string(id), "title": .string("查询代理平台后台")])
+        for _ in 0..<5 {
+            _ = try await fixture(["action": .string("global_event"), "type": .string("sessions.changed")])
+        }
+        try await eventually(timeout: 3) {
+            store.sessions[profile]?.first(where: { $0.id == id })?.title == "查询代理平台后台"
+        }
+        XCTAssertTrue(conversation.generating)
+    }
+
+    func testInitialTurnRefreshesSummarizedTitleWhileGeneratingAndAfterModelSwitch() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        await store.loadModels()
+        await store.switchModel(ModelChoice(provider: "fixture", model: "new-model"))
+        let createdID = try XCTUnwrap(store.selectedSession)
+        let profile = store.selectedProfile
+        XCTAssertEqual(store.sessions[profile]?.first(where: { $0.id == createdID })?.title, L10n.tr("新会话", "New Session"))
+
+        _ = try await fixture(["action": .string("set_title"), "stored_id": .string(createdID), "title": .string("检查代理后台")])
+        store.draft = "check proxy panel"; await store.send()
+        XCTAssertEqual(store.sessions[profile]?.first(where: { $0.id == createdID })?.title, "check proxy panel")
+        // Even without message.complete or sessions.changed, initial-turn polling fetches the summarized title.
+        try await eventually(timeout: 4) {
+            store.sessions[profile]?.first(where: { $0.id == createdID })?.title == "检查代理后台"
+        }
+    }
+
+    func testResumeAppliesSnapshotTitle() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "first message"; await store.send()
+        let conversation = try XCTUnwrap(store.current)
+        let id = conversation.key.storedID
+        let profile = conversation.key.profile
+        try await emit(id, type: "message.complete", text: "done")
+        _ = try await fixture(["action": .string("set_title"), "stored_id": .string(id), "title": .string("恢复快照总结标题")])
+        await store.retryResume()
+        XCTAssertEqual(store.sessions[profile]?.first(where: { $0.id == id })?.title, "恢复快照总结标题")
+    }
+
     func testConnectedClientAndStoreReleaseWithoutExplicitDisconnect() async throws {
         guard !address.isEmpty else { throw XCTSkip("Run script/test.sh") }
         _ = try await fixture(["action": .string("reset")])

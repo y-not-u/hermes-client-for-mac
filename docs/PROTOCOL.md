@@ -14,7 +14,7 @@
 
 收件箱额外对照官方 revision `208a7834eeb0c7f929fdbf77617df7831798701d` 的 `gateway/session_inbox.py`、`gateway/session_controls.py`、`cron/inbox.py` 与桌面 inbox store。它是定时任务结果，不是通用待办事项。`inbox.list.items` 每项含 `session_id`, `job_id`, `job_name`, `delivered_at`（Unix 秒）, `preview`, `unread`, `running`。`unread_count` 对应最新 200 条，因此原生客户端始终请求 200 条并限制内存记录数。读状态归服务端所有，与其他客户端共享；乐观写入失败回滚，写入完成前启动的旧列表不能覆盖写入结果，完成后新列表恢复服务端权威。
 
-`gateway.ready.payload.change_events` 表示全局变化事件可用；`event` 中的 `params.type=sessions.changed` 没有 session_id，必须在会话路由前处理。事件合并窗口 1.5 秒，请求期间最多保留一次后续刷新；未宣布推送能力时每 60 秒低频刷新。连接、重连、profile 切换、进入收件箱和手动操作也刷新。入口固定在 profile 滚动列表下方，不依赖接口探测结果；`inbox.list` 返回 `-32601` 时在页面显示服务不支持并允许重试，临时错误保留缓存。`inbox.read` 失败只回滚已读状态并提示错误，保留已经加载的列表。
+`gateway.ready.payload.change_events` 表示全局变化事件可用；`event` 中的 `params.type=sessions.changed` 没有 session_id，必须在会话路由前处理。收件箱事件合并窗口 1.5 秒，聊天会话列表以 1 秒合并窗口静默刷新（不闪烁加载态、不覆盖搜索防抖、保留已加载分页与未写库标题），请求期间最多保留一次后续刷新；未宣布推送能力时收件箱每 60 秒低频刷新。连接、重连、profile 切换、进入收件箱和手动操作也刷新。入口固定在 profile 滚动列表下方，不依赖接口探测结果；`inbox.list` 返回 `-32601` 时在页面显示服务不支持并允许重试，临时错误保留缓存。`inbox.read` 失败只回滚已读状态并提示错误，保留已经加载的列表。
 
 查看结果保留原聊天选择和草稿，使用既有每页 20 条 REST 历史和 `omit_messages=true` 恢复状态。收件箱详情不提供输入、模型修改、打断、审批或澄清响应，也不自动处理未知运行请求。完成结果可显式“继续对话”；真正转换在后端 `prompt.submit` 发生，且仅允许网关从真实认证/transport 推导的 `gui` surface。现有 `/api/ws` 登录票据/legacy-token 路径保持不变，客户端不宣称 `desktop_local` 或伪造 capability。`gui` 创建标签使最新后端普通 GUI 定时任务默认投递收件箱（Bot Chat 例外），它本身不授予继续权限。真实服务票据与继续行为仍须实机验证；mock 只能验证原生行为和请求契约。
 
@@ -72,7 +72,7 @@
 
 持久 ID 与运行时 ID 分开维护。会话归属键为 `(service, profile, storedID)`；事件 `params.session_id` 通过运行时路由表归属该键。切换界面不改变路由。每次连接建立新 generation，旧连接和迟到 REST 回包不能修改新服务状态。绑定运行时 ID 前到达的事件有数量受限的缓冲。
 
-事件以 `method=event`、`params.type` 和 `params.payload` 传输。客户端处理 `message.start/delta/interim/complete`、`tool.start/complete`、`approval.request/settled/cancelled`、`error`、`request.cancel`；未知事件忽略。未知服务端请求返回 JSON-RPC `-32601` 并提示不支持，不批准工具。流式更新约 40 ms 合并刷新，空闲时没有持续高频轮询。
+事件以 `method=event`、`params.type` 和 `params.payload` 传输。客户端处理 `message.start/delta/interim/complete`、`tool.start/complete`、`approval.request/settled/cancelled`、`error`、`request.cancel`、`session.title` 与 `sessions.changed`；未知事件忽略。`session.title` 在会话路由与水位过滤前即时更新会话列表和置顶项标题（兼容持久 ID 与运行时 ID）；未推送标题事件的服务上，首轮发送后、回复完成及 `session.resume` 快照也会异步刷新总结标题。未知服务端请求返回 JSON-RPC `-32601` 并提示不支持，不批准工具。流式更新约 40 ms 合并刷新，空闲时没有持续高频轮询。
 
 ## 恢复与数据
 

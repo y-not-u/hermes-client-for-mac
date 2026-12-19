@@ -59,7 +59,8 @@ struct ChatView: View {
     private var currentSessionTitle: String {
         if store.destination == .inbox { return store.selectedInboxItem?.jobName ?? L10n.tr("任务结果", "Task Result") }
         if let selected = store.selectedSession,
-           let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected }) {
+           let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected })
+               ?? store.displayedSessions(profile: store.selectedProfile).first(where: { $0.id == selected }) {
             return match.title
         }
         return store.selectedProfile.isEmpty ? "Hermes" : L10n.tr("新会话", "New Session")

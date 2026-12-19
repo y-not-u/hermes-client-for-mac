@@ -159,10 +159,16 @@ class Fixture:
                 await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
                     'session_id': session['session_id'], 'type': 'request.cancel',
                     'payload': {'id': body['id'], 'method': body.get('method', 'clarify'), 'reason': body.get('reason', 'interrupted')}}})
+        elif action == 'set_title':
+            self.sessions[body['stored_id']]['title'] = body['title']
         elif action == 'global_event':
+            params = {'type': body.get('type', 'sessions.changed'), 'payload': body.get('payload', {})}
+            if 'session_id' in body:
+                params['session_id'] = body['session_id']
+            if 'profile' in body:
+                params['profile'] = body['profile']
             for ws in list(self.sockets):
-                await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': {
-                    'type': body.get('type', 'sessions.changed'), 'payload': body.get('payload', {})}})
+                await ws.send_json({'jsonrpc': '2.0', 'method': 'event', 'params': params})
         elif action == 'drop':
             for ws in list(self.sockets):
                 await ws.close()
@@ -227,7 +233,7 @@ class Fixture:
         if path in ['/api/sessions', '/api/sessions/search']:
             self.session_reads.append({'path': path, **dict(request.query)})
             profile = request.query.get('profile')
-            rows = [{'id': sid, 'title': sid, 'archived': s.get('archived', False)} for sid, s in self.sessions.items() if s['profile'] == profile]
+            rows = [{'id': sid, 'title': s.get('title', sid), 'archived': s.get('archived', False)} for sid, s in self.sessions.items() if s['profile'] == profile]
             rows.extend(r for r in self.session_rows if r['profile'] == profile)
             if profile == 'a':
                 rows.append({'id': 'cli-readonly', 'title': 'CLI history'})
