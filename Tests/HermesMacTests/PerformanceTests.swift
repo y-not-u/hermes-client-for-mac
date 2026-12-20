@@ -300,4 +300,358 @@ import AppKit
         print(String(format: "BENCHMARK pingPong10=%.2fms (avg=%.2fms) reopenEvicted=%.2fms",
                      pingPongElapsedMs, pingPongElapsedMs / 10.0, reopenElapsedMs))
     }
+
+    func testCodeBlockHeavyTranscriptBenchmark() async throws {
+        _ = NSApplication.shared
+        let name = "HermesCodeHeavyBench-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+
+        let store = AppStore(local: LocalState(defaults: defaults))
+        store.selectedProfile = "fixture"
+        store.selectedSession = "code-heavy"
+        let key = try XCTUnwrap(store.currentKey)
+        let conversation = Conversation(key: key)
+        conversation.runtimeID = "runtime-code-heavy"
+
+        func shortBlock(_ index: Int) -> String {
+            switch index % 3 {
+            case 0:
+                return "```text\nHermesMac/Views/MarkdownView.swift:\(100 + index)\n```"
+            case 1:
+                return "```sh\n$ git rev-parse --short HEAD\n9f8c7a\(index)\n```"
+            default:
+                return "```json\n{\"status\": \"ok\", \"count\": \(index)}\n```"
+            }
+        }
+
+        func mediumBlock(_ index: Int) -> String {
+            let lines = (0..<14).map { line in
+                "\tlet entry_\(line) = \"模块_\(index)_字段_\(line)\" // tab & CJK 混合对齐测试"
+            }.joined(separator: "\n")
+            return "```swift\nfunc processBatch_\(index)() {\n\(lines)\n}\n```"
+        }
+
+        func tallWideBlock(_ index: Int) -> String {
+            let longLine = String(repeating: "let payloadSegment_\(index) = \"value_\(index)\"; ", count: 8)
+            let body = (0..<78).map { line in
+                if line % 15 == 0 {
+                    return "\(longLine) // line \(line)"
+                }
+                return "    let line_\(line) = computeMetric(index: \(index), step: \(line))"
+            }.joined(separator: "\n")
+            return "```swift\n// Tall & wide block \(index)\n\(body)\n```"
+        }
+
+        // Construct 30 messages containing 60 code blocks total:
+        // - 35 short (1-3 lines)
+        // - 15 medium (12-20 lines with CJK & tabs)
+        // - 10 tall/wide (80 lines + long lines)
+        var shortCursor = 0
+        var mediumCursor = 0
+        var tallCursor = 0
+        var messages: [Message] = []
+        messages.reserveCapacity(30)
+
+        for turn in 0..<15 {
+            let userText: String
+            if turn < 5 {
+                userText = "请检查第 \(turn) 组片段：\n\n\(shortBlock(shortCursor))"
+                shortCursor += 1
+            } else {
+                userText = "请优化第 \(turn) 轮的代码块渲染性能与内存占用。"
+            }
+            messages.append(Message(id: "u-\(turn)", role: "user", text: userText))
+
+            var sections: [String] = ["### 第 \(turn) 轮诊断结果"]
+            // Each assistant message gets 2 short blocks (= 30 short + 5 in user = 35 short).
+            sections.append(shortBlock(shortCursor))
+            shortCursor += 1
+            sections.append(shortBlock(shortCursor))
+            shortCursor += 1
+
+            // Each assistant message gets 1 medium block (= 15 medium).
+            sections.append(mediumBlock(mediumCursor))
+            mediumCursor += 1
+
+            // First 10 assistant messages get 1 tall/wide block (= 10 tall/wide).
+            if tallCursor < 10 {
+                sections.append(tallWideBlock(tallCursor))
+                tallCursor += 1
+            }
+            messages.append(Message(id: "a-\(turn)", role: "assistant", text: sections.joined(separator: "\n\n")))
+        }
+        XCTAssertEqual(messages.count, 30)
+        XCTAssertEqual(shortCursor, 35)
+        XCTAssertEqual(mediumCursor, 15)
+        XCTAssertEqual(tallCursor, 10)
+        conversation.messages = messages
+        store.conversations[key] = conversation
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func flushUI() async {
+            for _ in 0..<4 {
+                await Task.yield()
+                drainMainRunLoop()
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        func countCodeTextViews(in view: NSView) -> Int {
+            var count = 0
+            func walk(_ current: NSView) {
+                if let scroll = current as? NSScrollView,
+                   let text = scroll.documentView as? NSTextView,
+                   !text.isEditable {
+                    count += 1
+                }
+                current.subviews.forEach(walk)
+            }
+            walk(view)
+            return count
+        }
+
+        // 1. mountMs
+        let mountStart = CFAbsoluteTimeGetCurrent()
+        window.contentView = NSHostingView(rootView: ChatView(store: store).defaultAppStorage(defaults))
+        await flushUI()
+        let mountMs = (CFAbsoluteTimeGetCurrent() - mountStart) * 1000.0
+
+        let rootView = try XCTUnwrap(window.contentView)
+        var peakLiveCodeTextViews = countCodeTextViews(in: rootView)
+
+        let transcriptScroll = try XCTUnwrap(
+            scrollViews(in: rootView)
+                .filter { !($0.documentView is NSTextView) }
+                .max { $0.bounds.height < $1.bounds.height }
+        )
+        let document = try XCTUnwrap(transcriptScroll.documentView)
+        let maxOffsetY = max(0, document.bounds.height - transcriptScroll.contentSize.height)
+        XCTAssertGreaterThan(maxOffsetY, 1000, "Transcript must be scrollable for viewport benchmark")
+
+        // 2 & 3. scrollSweepMs + peakLiveCodeTextViews (bottom -> top -> bottom in ~16 steps)
+        let sweepStart = CFAbsoluteTimeGetCurrent()
+        let halfSteps = 8
+        for step in 0...halfSteps {
+            let fraction = 1.0 - (Double(step) / Double(halfSteps))
+            transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY * fraction))
+            transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+            await flushUI()
+            peakLiveCodeTextViews = max(peakLiveCodeTextViews, countCodeTextViews(in: rootView))
+        }
+        for step in 1...halfSteps {
+            let fraction = Double(step) / Double(halfSteps)
+            transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY * fraction))
+            transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+            await flushUI()
+            peakLiveCodeTextViews = max(peakLiveCodeTextViews, countCodeTextViews(in: rootView))
+        }
+        let scrollSweepMs = (CFAbsoluteTimeGetCurrent() - sweepStart) * 1000.0
+
+        // 4. resizeMs (10 resize steps alternating 900x700 <-> 540x620)
+        let resizeStart = CFAbsoluteTimeGetCurrent()
+        for step in 0..<10 {
+            let size = step.isMultiple(of: 2) ? NSSize(width: 540, height: 620) : NSSize(width: 900, height: 700)
+            window.setContentSize(size)
+            await flushUI()
+        }
+        let resizeMs = (CFAbsoluteTimeGetCurrent() - resizeStart) * 1000.0
+
+        // 5. wrapToggleMs (true -> false -> true)
+        let wrapStart = CFAbsoluteTimeGetCurrent()
+        defaults.set(false, forKey: CodeBlockDisplay.wrapKey)
+        await flushUI()
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+        await flushUI()
+        let wrapToggleMs = (CFAbsoluteTimeGetCurrent() - wrapStart) * 1000.0
+
+        // 6. streamMs (20 streaming deltas to last assistant message, including open fenced code block)
+        conversation.generating = true
+        let lastIndex = conversation.messages.count - 1
+        let streamDeltas: [String] = [
+            "\n\n### 流式代码生成\n```swift\n",
+            "func streamStep0() {\n",
+            "    let a = 1\n",
+            "    let b = 2\n",
+            "    print(a + b)\n",
+            "}\n",
+            "let token1 = \"alpha\"\n",
+            "let token2 = \"beta\"\n",
+            "let token3 = \"gamma\"\n",
+            "let token4 = \"delta\"\n",
+            "let token5 = \"epsilon\"\n",
+            "let token6 = \"zeta\"\n",
+            "let token7 = \"eta\"\n",
+            "let token8 = \"theta\"\n",
+            "let token9 = \"iota\"\n",
+            "let token10 = \"kappa\"\n",
+            "let token11 = \"lambda\"\n",
+            "let token12 = \"mu\"\n",
+            "let token13 = \"nu\"\n",
+            "```\n"
+        ]
+        let streamStart = CFAbsoluteTimeGetCurrent()
+        for delta in streamDeltas {
+            conversation.messages[lastIndex].text += delta
+            await flushUI()
+        }
+        let streamMs = (CFAbsoluteTimeGetCurrent() - streamStart) * 1000.0
+
+        print(String(
+            format: "CODE_BENCHMARK mountMs=%.2f peakLiveCodeTextViews=%d scrollSweepMs=%.2f resizeMs=%.2f wrapToggleMs=%.2f streamMs=%.2f",
+            mountMs, peakLiveCodeTextViews, scrollSweepMs, resizeMs, wrapToggleMs, streamMs
+        ))
+        XCTAssertLessThanOrEqual(peakLiveCodeTextViews, 20,
+                                 "Viewport virtualization must keep live code text views tightly bounded")
+    }
+
+    func testCodeBlockViewportVirtualizationAndRecycling() async throws {
+        _ = NSApplication.shared
+        let name = "HermesCodeVirtTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+
+        let store = AppStore(local: LocalState(defaults: defaults))
+        store.selectedProfile = "fixture"
+        store.selectedSession = "code-virt"
+        let key = try XCTUnwrap(store.currentKey)
+        let conversation = Conversation(key: key)
+
+        var messages: [Message] = []
+        for turn in 0..<20 {
+            let marker = "TURN_MARKER_\(turn)"
+            let blockA = "```swift\n// \(marker) short\nlet val = \(turn)\n```"
+            let blockB = "```sh\necho \(marker)\n```"
+            let tallBody = (0..<80).map { "    let line_\($0) = \(turn * 100 + $0)" }.joined(separator: "\n")
+            let blockC = "```swift\n// \(marker) tall\n\(tallBody)\n```"
+            messages.append(Message(
+                id: "virt-\(turn)",
+                role: turn.isMultiple(of: 2) ? "user" : "assistant",
+                text: "\(blockA)\n\n\(blockB)\n\n\(blockC)"
+            ))
+        }
+        // 20 messages * 3 code blocks = 60 code blocks total.
+        conversation.messages = messages
+        store.conversations[key] = conversation
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChatView(store: store).defaultAppStorage(defaults))
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func flushUI() async {
+            for _ in 0..<5 {
+                await Task.yield()
+                drainMainRunLoop()
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        func liveCodeScrolls(in view: NSView) -> [CodeContentView.CodeScrollView] {
+            var result: [CodeContentView.CodeScrollView] = []
+            func walk(_ current: NSView) {
+                if let scroll = current as? CodeContentView.CodeScrollView,
+                   scroll.documentView is CodeContentView.CodeTextView {
+                    result.append(scroll)
+                }
+                current.subviews.forEach(walk)
+            }
+            walk(view)
+            return result
+        }
+
+        await flushUI()
+        let root = try XCTUnwrap(window.contentView)
+        let transcriptScroll = try XCTUnwrap(
+            scrollViews(in: root)
+                .filter { !($0.documentView is NSTextView) }
+                .max { $0.bounds.height < $1.bounds.height }
+        )
+        let document = try XCTUnwrap(transcriptScroll.documentView)
+        let maxOffsetY = max(0, document.bounds.height - transcriptScroll.contentSize.height)
+        XCTAssertGreaterThan(maxOffsetY, 3000)
+
+        let initialScrolls = liveCodeScrolls(in: root)
+        XCTAssertGreaterThan(initialScrolls.count, 0)
+        XCTAssertLessThanOrEqual(initialScrolls.count, 20)
+
+        // Pick the bottom-most scrollable tall code block (TURN_MARKER_19 tall) and scroll it internally.
+        let bottomTallScroll = try XCTUnwrap(
+            initialScrolls.first {
+                ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_19 tall") == true
+            }
+        )
+        XCTAssertTrue(bottomTallScroll.hasVerticalScroller)
+        bottomTallScroll.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        bottomTallScroll.reflectScrolledClipView(bottomTallScroll.contentView)
+        XCTAssertEqual(bottomTallScroll.contentView.bounds.origin.y, 120, accuracy: 2)
+
+        // Scroll transcript to top: top blocks materialize, bottom tall block is detached/recycled.
+        transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        await flushUI()
+
+        let topScrolls = liveCodeScrolls(in: root)
+        XCTAssertGreaterThan(topScrolls.count, 0)
+        XCTAssertLessThanOrEqual(topScrolls.count, 20)
+        XCTAssertTrue(topScrolls.contains { ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_0") == true })
+        XCTAssertFalse(topScrolls.contains { ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_19 tall") == true })
+
+        // Scroll back to bottom: bottom tall block re-materializes with its inner scroll offset preserved.
+        transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY))
+        transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        await flushUI()
+
+        let restoredScroll = try XCTUnwrap(
+            liveCodeScrolls(in: root).first {
+                ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_19 tall") == true
+            }
+        )
+        XCTAssertEqual(restoredScroll.contentView.bounds.origin.y, 120, accuracy: 2,
+                       "Inner scroll offset must be preserved across recycle and remount")
+
+        // Eviction guard 1: active text selection prevents eviction when scrolled away.
+        let selectedText = try XCTUnwrap(restoredScroll.documentView as? CodeContentView.CodeTextView)
+        selectedText.setSelectedRange(NSRange(location: 0, length: 12))
+        transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: 0))
+        transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        await flushUI()
+        XCTAssertTrue(liveCodeScrolls(in: root).contains {
+            ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_19 tall") == true
+        }, "Code block with active selection must not be evicted")
+
+        // Clear selection -> now it can be evicted.
+        selectedText.setSelectedRange(NSRange(location: 0, length: 0))
+        transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: 1))
+        transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        await flushUI()
+        XCTAssertFalse(liveCodeScrolls(in: root).contains {
+            ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_19 tall") == true
+        })
+
+        // Eviction guard 2: first responder status prevents eviction when scrolled away.
+        let topBlockText = try XCTUnwrap(
+            liveCodeScrolls(in: root).first {
+                ($0.documentView as? NSTextView)?.string.contains("TURN_MARKER_0") == true
+            }?.documentView as? CodeContentView.CodeTextView
+        )
+        let topBlockSnippet = topBlockText.string
+        XCTAssertTrue(window.makeFirstResponder(topBlockText))
+        XCTAssertTrue(window.firstResponder === topBlockText)
+        transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY))
+        transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+        await flushUI()
+        XCTAssertTrue(liveCodeScrolls(in: root).contains {
+            ($0.documentView as? NSTextView)?.string == topBlockSnippet
+        }, "First responder code block must not be evicted")
+    }
 }

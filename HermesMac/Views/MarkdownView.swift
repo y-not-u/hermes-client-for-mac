@@ -5,6 +5,8 @@ struct MarkdownView: View, Equatable {
     let text: String
     var media: MediaPresentation? = nil
     var appLanguage: ResolvedLanguage = L10n.language
+    @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
+    @AppStorage(CodeBlockDisplay.wrapKey) private var wrapLines = CodeBlockDisplay.defaultWrap
     @State private var parsed = MarkdownSegmentCache()
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -16,10 +18,17 @@ struct MarkdownView: View, Equatable {
             ForEach(Array(parsed.segments(for: text, renderMedia: media != nil).enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .code(let code, let language):
-                    CodeBlockView(code: code, language: language)
-                        .equatable()
+                    CodeBlockView(
+                        code: code,
+                        language: language,
+                        fontSize: fontSize,
+                        wrapLines: wrapLines,
+                        appLanguage: appLanguage,
+                        onToggleWrap: { wrapLines.toggle() }
+                    )
+                    .equatable()
                 case .text(let text):
-                    MarkdownTextBlock(text: text)
+                    MarkdownTextBlock(text: text, fontSize: fontSize)
                         .equatable()
                         .textSelection(.enabled)
                 case .image(let path):
@@ -54,14 +63,19 @@ struct MediaPresentation: Equatable {
 // MARK: - Modern Developer Code Block
 
 private struct CodeBlockView: View, Equatable {
-    @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
-    @AppStorage(CodeBlockDisplay.wrapKey) private var wrapLines = CodeBlockDisplay.defaultWrap
     let code: String
     let language: String
+    let fontSize: Double
+    let wrapLines: Bool
     var appLanguage: ResolvedLanguage = L10n.language
+    let onToggleWrap: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.code == rhs.code && lhs.language == rhs.language && lhs.appLanguage == rhs.appLanguage
+        lhs.code == rhs.code
+            && lhs.language == rhs.language
+            && lhs.fontSize == rhs.fontSize
+            && lhs.wrapLines == rhs.wrapLines
+            && lhs.appLanguage == rhs.appLanguage
     }
 
     var displayLanguage: String {
@@ -93,7 +107,7 @@ private struct CodeBlockView: View, Equatable {
 
                 Spacer()
 
-                CodeWrapToggleButton(wrapLines: $wrapLines)
+                CodeWrapToggleButton(wrapLines: wrapLines, onToggle: onToggleWrap)
                 CopyButton(text: code, labelText: L10n.tr("复制", "Copy"), isDark: true)
             }
             .padding(.horizontal, 12)
@@ -106,20 +120,25 @@ private struct CodeBlockView: View, Equatable {
                 .background(Color(red: 0.10, green: 0.11, blue: 0.13))
         }
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(red: 0.10, green: 0.11, blue: 0.13))
+                .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1.5)
+        }
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.1), lineWidth: 0.8)
         }
-        .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1.5)
     }
 }
 
 private struct CodeWrapToggleButton: View {
-    @Binding var wrapLines: Bool
+    let wrapLines: Bool
+    let onToggle: () -> Void
 
     var body: some View {
         Button {
-            wrapLines.toggle()
+            onToggle()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.turn.down.left")
@@ -149,28 +168,16 @@ private struct CodeWrapToggleButton: View {
 }
 
 @MainActor
-private final class CodeWrapMeasurer {
+final class CodeWrapMeasurer {
     static let shared = CodeWrapMeasurer()
     private let storage = NSTextStorage()
     private let layoutManager = NSLayoutManager()
     private let container = NSTextContainer(size: .zero)
-    private var cachedCharAdvances: [CGFloat: CGFloat] = [:]
 
     private init() {
         container.lineFragmentPadding = 0
         layoutManager.addTextContainer(container)
         storage.addLayoutManager(layoutManager)
-    }
-
-    func asciiAdvance(for fontSize: CGFloat) -> CGFloat {
-        if let cached = cachedCharAdvances[fontSize] { return cached }
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let width = max(1, ("M" as NSString).size(withAttributes: [.font: font]).width)
-        if cachedCharAdvances.count >= 32 {
-            cachedCharAdvances.removeAll(keepingCapacity: true)
-        }
-        cachedCharAdvances[fontSize] = width
-        return width
     }
 
     func measureHeight(
@@ -179,8 +186,7 @@ private final class CodeWrapMeasurer {
         innerWidth: CGFloat,
         attributes: [NSAttributedString.Key: Any]
     ) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let minLineHeight = ceil(font.ascender - font.descender + font.leading)
+        let minLineHeight = CodeMetricsCache.fontMetrics(for: fontSize).lineHeight
         guard !code.isEmpty else {
             return minLineHeight + CodeContentView.inset * 2
         }
@@ -219,10 +225,9 @@ struct CodeContentView: NSViewRepresentable {
     }
 
     static func contentHeight(for code: String, fontSize: CGFloat = 12.5) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let lines = lineCount(in: code)
-        let lineHeight = ceil(font.ascender - font.descender + font.leading)
-        return CGFloat(lines) * (lineHeight + lineSpacing) + inset * 2
+        let metrics = CodeMetricsCache.fontMetrics(for: fontSize)
+        let lines = CodeMetricsCache.summary(for: code).lineCount
+        return CGFloat(lines) * (metrics.lineHeight + lineSpacing) + inset * 2
     }
 
     static func viewportHeight(for code: String, fontSize: CGFloat = 12.5) -> CGFloat {
@@ -241,19 +246,13 @@ struct CodeContentView: NSViewRepresentable {
         ).viewportHeight
     }
 
+    @MainActor
     static func textAttributes(fontSize: CGFloat, wrapLines: Bool) -> [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = Self.lineSpacing
-        paragraph.lineBreakMode = wrapLines ? .byCharWrapping : .byClipping
-        return [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .paragraphStyle: paragraph,
-            .foregroundColor: NSColor(calibratedRed: 0.92, green: 0.94, blue: 0.96, alpha: 1)
-        ]
+        CodeMetricsCache.textAttributes(for: fontSize, wrapLines: wrapLines)
     }
 
-    /// Computes a bounded viewport height for wrapped code, short-circuiting long
-    /// blocks without running full AppKit layout.
+    /// Computes a bounded viewport height for wrapped code, short-circuiting
+    /// non-wrapping and overflowing blocks without running full AppKit layout.
     @MainActor
     static func wrappedMetrics(
         for code: String,
@@ -269,19 +268,49 @@ struct CodeContentView: NSViewRepresentable {
                 exceedsMaximumHeight: unwrappedHeight > Self.maximumHeight
             )
         }
-        if unwrappedHeight > Self.maximumHeight {
-            return WrappedMetrics(viewportHeight: Self.maximumHeight, exceedsMaximumHeight: true)
+        let quantizedWidth = (availableWidth * 2).rounded() / 2
+        if let cached = CodeMetricsCache.wrappedMetrics(
+            for: code,
+            fontSize: fontSize,
+            quantizedWidth: quantizedWidth
+        ) {
+            return cached
         }
 
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let lineHeight = ceil(font.ascender - font.descender + font.leading)
-        let lineStep = max(1, lineHeight + Self.lineSpacing)
+        if unwrappedHeight > Self.maximumHeight {
+            let result = WrappedMetrics(viewportHeight: Self.maximumHeight, exceedsMaximumHeight: true)
+            CodeMetricsCache.storeWrappedMetrics(result, for: code, fontSize: fontSize, quantizedWidth: quantizedWidth)
+            return result
+        }
+
+        let fontMetrics = CodeMetricsCache.fontMetrics(for: fontSize)
+        let summary = CodeMetricsCache.summary(for: code)
+
+        // No-wrap fast path: if every line's conservative width upper bound fits
+        // inside innerWidth, exact height needs zero NSLayoutManager work.
+        if code.isEmpty || CGFloat(summary.maxLineUpperBoundColumns) * fontMetrics.asciiAdvance <= innerWidth - 2 {
+            let visualLines = summary.lineCount
+            let usedHeight = ceil(
+                CGFloat(visualLines) * fontMetrics.layoutLineHeight
+                + CGFloat(max(0, visualLines - 1)) * Self.lineSpacing
+            )
+            let exactHeight = max(fontMetrics.lineHeight, usedHeight) + Self.inset * 2
+            let result = WrappedMetrics(
+                viewportHeight: min(Self.maximumHeight, exactHeight),
+                exceedsMaximumHeight: exactHeight > Self.maximumHeight
+            )
+            CodeMetricsCache.storeWrappedMetrics(result, for: code, fontSize: fontSize, quantizedWidth: quantizedWidth)
+            return result
+        }
+
+        let lineStep = max(1, fontMetrics.lineHeight + Self.lineSpacing)
         let maxVisualLines = Int(ceil((Self.maximumHeight - Self.inset * 2) / lineStep)) + 1
-        let charAdvance = CodeWrapMeasurer.shared.asciiAdvance(for: fontSize)
-        let safeCharsPerLine = max(1, Int(ceil(innerWidth / charAdvance)) + 1)
+        let safeCharsPerLine = max(1, Int(ceil(innerWidth / fontMetrics.asciiAdvance)) + 1)
 
         if wrappedLineLowerBoundExceeds(code, safeCharsPerLine: safeCharsPerLine, limit: maxVisualLines) {
-            return WrappedMetrics(viewportHeight: Self.maximumHeight, exceedsMaximumHeight: true)
+            let result = WrappedMetrics(viewportHeight: Self.maximumHeight, exceedsMaximumHeight: true)
+            CodeMetricsCache.storeWrappedMetrics(result, for: code, fontSize: fontSize, quantizedWidth: quantizedWidth)
+            return result
         }
 
         let exactHeight = CodeWrapMeasurer.shared.measureHeight(
@@ -290,8 +319,12 @@ struct CodeContentView: NSViewRepresentable {
             innerWidth: innerWidth,
             attributes: attributes
         )
-        let exceeds = exactHeight > Self.maximumHeight
-        return WrappedMetrics(viewportHeight: min(Self.maximumHeight, exactHeight), exceedsMaximumHeight: exceeds)
+        let result = WrappedMetrics(
+            viewportHeight: min(Self.maximumHeight, exactHeight),
+            exceedsMaximumHeight: exactHeight > Self.maximumHeight
+        )
+        CodeMetricsCache.storeWrappedMetrics(result, for: code, fontSize: fontSize, quantizedWidth: quantizedWidth)
+        return result
     }
 
     private static func wrappedLineLowerBoundExceeds(_ code: String, safeCharsPerLine: Int, limit: Int) -> Bool {
@@ -349,11 +382,9 @@ struct CodeContentView: NSViewRepresentable {
     /// single UTF-8 pass without forcing eager AppKit text layout.
     @MainActor
     private static func estimatedWrappedHeight(for code: String, fontSize: CGFloat, innerWidth: CGFloat) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        let lineHeight = ceil(font.ascender - font.descender + font.leading)
-        let lineStep = max(1, lineHeight + Self.lineSpacing)
-        let charAdvance = CodeWrapMeasurer.shared.asciiAdvance(for: fontSize)
-        let charsPerLine = max(1, Int(floor(max(1, innerWidth) / charAdvance)))
+        let fontMetrics = CodeMetricsCache.fontMetrics(for: fontSize)
+        let lineStep = max(1, fontMetrics.lineHeight + Self.lineSpacing)
+        let charsPerLine = max(1, Int(floor(max(1, innerWidth) / fontMetrics.asciiAdvance)))
 
         var copy = code
         let visualLines = copy.withUTF8 { buffer -> Int in
@@ -396,35 +427,6 @@ struct CodeContentView: NSViewRepresentable {
             return lines
         }
         return CGFloat(visualLines) * lineStep + Self.inset * 2
-    }
-
-    private static func lineCount(in code: String) -> Int {
-        var copy = code
-        return copy.withUTF8 { buffer in
-            var lines = 1
-            var index = 0
-            let count = buffer.count
-            while index < count {
-                let byte = buffer[index]
-                if byte == 0x0A || byte == 0x0B || byte == 0x0C {
-                    lines += 1
-                    index += 1
-                } else if byte == 0x0D {
-                    lines += 1
-                    index += (index + 1 < count && buffer[index + 1] == 0x0A) ? 2 : 1
-                } else if byte == 0xC2, index + 1 < count, buffer[index + 1] == 0x85 {
-                    lines += 1
-                    index += 2
-                } else if byte == 0xE2, index + 2 < count, buffer[index + 1] == 0x80,
-                          buffer[index + 2] == 0xA8 || buffer[index + 2] == 0xA9 {
-                    lines += 1
-                    index += 3
-                } else {
-                    index += 1
-                }
-            }
-            return lines
-        }
     }
 
     private static func lastLineStartUTF8Offset(in string: String) -> Int {
@@ -537,14 +539,58 @@ struct CodeContentView: NSViewRepresentable {
     final class CodeScrollView: NSScrollView {
         var wrapsLines: Bool = false
         var onWrappedBoundsChange: ((CodeScrollView, CGFloat) -> Void)?
-        private var lastWrappedLayoutSize: CGSize = .zero
+        private var lastWrappedLayoutWidth: CGFloat = 0
+
+        override var hasHorizontalScroller: Bool {
+            didSet {
+                if hasHorizontalScroller, !(horizontalScroller is TransparentOverlayScroller) {
+                    horizontalScroller = TransparentOverlayScroller()
+                }
+            }
+        }
+
+        override var hasVerticalScroller: Bool {
+            didSet {
+                if hasVerticalScroller, !(verticalScroller is TransparentOverlayScroller) {
+                    verticalScroller = TransparentOverlayScroller()
+                }
+            }
+        }
+
+        static func shouldForwardScrollWheel(
+            deltaX: CGFloat,
+            deltaY: CGFloat,
+            hasHorizontalScroller: Bool,
+            hasVerticalScroller: Bool
+        ) -> Bool {
+            if !hasVerticalScroller && !hasHorizontalScroller {
+                return true
+            }
+            if abs(deltaY) >= abs(deltaX) {
+                return !hasVerticalScroller
+            }
+            return !hasHorizontalScroller
+        }
 
         func invalidateWrappedLayout() {
-            lastWrappedLayoutSize = .zero
+            lastWrappedLayoutWidth = 0
         }
 
         func recordWrappedLayoutSize(_ size: CGSize) {
-            lastWrappedLayoutSize = size
+            lastWrappedLayoutWidth = size.width
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            if Self.shouldForwardScrollWheel(
+                deltaX: event.scrollingDeltaX,
+                deltaY: event.scrollingDeltaY,
+                hasHorizontalScroller: hasHorizontalScroller,
+                hasVerticalScroller: hasVerticalScroller
+            ) {
+                nextResponder?.scrollWheel(with: event)
+                return
+            }
+            super.scrollWheel(with: event)
         }
 
         override func layout() {
@@ -552,9 +598,8 @@ struct CodeContentView: NSViewRepresentable {
             guard wrapsLines else { return }
             let clipSize = contentView.bounds.size
             guard clipSize.width > 1 else { return }
-            if abs(clipSize.width - lastWrappedLayoutSize.width) > 0.5
-                || abs(clipSize.height - lastWrappedLayoutSize.height) > 0.5 {
-                lastWrappedLayoutSize = clipSize
+            if lastWrappedLayoutWidth <= 0 || abs(clipSize.width - lastWrappedLayoutWidth) > 0.5 {
+                lastWrappedLayoutWidth = clipSize.width
                 onWrappedBoundsChange?(self, clipSize.width)
             }
         }
@@ -562,36 +607,75 @@ struct CodeContentView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        var desiredCode: String = ""
+        var desiredFontSize: CGFloat = 12.5
+        var desiredWrapLines: Bool = false
+        var desiredDocumentHeight: CGFloat = 0
+        var desiredViewportHeight: CGFloat = 0
+
         var renderedCode: String = ""
         var renderedFontSize: CGFloat = 0
         var renderedWrapLines: Bool?
         var renderedDocumentHeight: CGFloat = 0
         var cachedMaxContentWidth: CGFloat = 0
-        var cachedAttributes: [NSAttributedString.Key: Any]?
-        var cachedAttributesFontSize: CGFloat = 0
-        var cachedAttributesWrapLines: Bool?
 
         private var cachedWrappedCode: String = ""
         private var cachedWrappedFontSize: CGFloat = 0
-        private var cachedWrappedWidth: CGFloat = -1
-        private var cachedWrappedMetrics: WrappedMetrics?
+        private var cachedWrappedWidthsOrder: [CGFloat] = []
+        private var cachedWrappedMetricsByWidth: [CGFloat: WrappedMetrics] = [:]
 
         func attributes(for fontSize: CGFloat, wrapLines: Bool) -> [NSAttributedString.Key: Any] {
-            if cachedAttributesFontSize == fontSize,
-               cachedAttributesWrapLines == wrapLines,
-               let cached = cachedAttributes {
-                return cached
-            }
-            let built = CodeContentView.textAttributes(fontSize: fontSize, wrapLines: wrapLines)
-            cachedAttributes = built
-            cachedAttributesFontSize = fontSize
-            cachedAttributesWrapLines = wrapLines
-            return built
+            CodeMetricsCache.textAttributes(for: fontSize, wrapLines: wrapLines)
         }
 
         func invalidateWrappedCache() {
-            cachedWrappedMetrics = nil
-            cachedWrappedWidth = -1
+            cachedWrappedWidthsOrder.removeAll(keepingCapacity: true)
+            cachedWrappedMetricsByWidth.removeAll(keepingCapacity: true)
+        }
+
+        func resetRenderedState() {
+            renderedCode = ""
+            renderedFontSize = 0
+            renderedWrapLines = nil
+            renderedDocumentHeight = 0
+        }
+
+        func acquireScrollView() -> CodeScrollView {
+            let scroll = CodeScrollViewPool.shared.acquire {
+                let scroll = CodeScrollView()
+                scroll.drawsBackground = false
+                scroll.contentView.drawsBackground = false
+                scroll.autohidesScrollers = true
+                scroll.scrollerStyle = .overlay
+                let text = CodeTextView()
+                text.isEditable = false
+                text.isSelectable = true
+                text.isRichText = false
+                text.allowsUndo = false
+                text.isAutomaticQuoteSubstitutionEnabled = false
+                text.isAutomaticDashSubstitutionEnabled = false
+                text.isAutomaticTextReplacementEnabled = false
+                text.isAutomaticSpellingCorrectionEnabled = false
+                text.isAutomaticLinkDetectionEnabled = false
+                text.isAutomaticDataDetectionEnabled = false
+                text.isContinuousSpellCheckingEnabled = false
+                text.isGrammarCheckingEnabled = false
+                text.smartInsertDeleteEnabled = false
+                text.layoutManager?.allowsNonContiguousLayout = true
+                text.drawsBackground = false
+                text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+                text.isVerticallyResizable = true
+                text.textContainerInset = NSSize(width: CodeContentView.inset, height: CodeContentView.inset)
+                text.textContainer?.lineFragmentPadding = 0
+                text.textContainer?.heightTracksTextView = false
+                scroll.documentView = text
+                return scroll
+            }
+            scroll.onWrappedBoundsChange = { [weak self] scrollView, clipWidth in
+                self?.applyWrappedLayout(to: scrollView, clipWidth: clipWidth)
+            }
+            scroll.setAccessibilityLabel(L10n.tr("代码，可选择和滚动", "Code, selectable and scrollable"))
+            return scroll
         }
 
         func wrappedMetrics(
@@ -601,10 +685,9 @@ struct CodeContentView: NSViewRepresentable {
             unwrappedHeight: CGFloat
         ) -> WrappedMetrics {
             let quantizedWidth = availableWidth.isFinite ? (availableWidth * 2).rounded() / 2 : -1
-            if let cached = cachedWrappedMetrics,
-               cachedWrappedCode == code,
+            if cachedWrappedCode == code,
                cachedWrappedFontSize == fontSize,
-               cachedWrappedWidth == quantizedWidth {
+               let cached = cachedWrappedMetricsByWidth[quantizedWidth] {
                 return cached
             }
             let attrs = attributes(for: fontSize, wrapLines: true)
@@ -615,10 +698,20 @@ struct CodeContentView: NSViewRepresentable {
                 unwrappedHeight: unwrappedHeight,
                 attributes: attrs
             )
-            cachedWrappedCode = code
-            cachedWrappedFontSize = fontSize
-            cachedWrappedWidth = quantizedWidth
-            cachedWrappedMetrics = computed
+            if cachedWrappedCode != code || cachedWrappedFontSize != fontSize {
+                cachedWrappedCode = code
+                cachedWrappedFontSize = fontSize
+                cachedWrappedWidthsOrder.removeAll(keepingCapacity: true)
+                cachedWrappedMetricsByWidth.removeAll(keepingCapacity: true)
+            }
+            if cachedWrappedMetricsByWidth[quantizedWidth] == nil {
+                if cachedWrappedWidthsOrder.count >= 4, let evicted = cachedWrappedWidthsOrder.first {
+                    cachedWrappedWidthsOrder.removeFirst()
+                    cachedWrappedMetricsByWidth.removeValue(forKey: evicted)
+                }
+                cachedWrappedWidthsOrder.append(quantizedWidth)
+            }
+            cachedWrappedMetricsByWidth[quantizedWidth] = computed
             return computed
         }
 
@@ -637,12 +730,14 @@ struct CodeContentView: NSViewRepresentable {
 
             let clipHeight = scroll.contentView.bounds.height
             if !metrics.exceedsMaximumHeight {
+                text.isVerticallyResizable = false
                 text.frame = NSRect(x: 0, y: 0, width: clipWidth, height: metrics.viewportHeight)
                 if scroll.contentView.bounds.origin != .zero {
                     scroll.contentView.scroll(to: .zero)
                     scroll.reflectScrolledClipView(scroll.contentView)
                 }
             } else {
+                text.isVerticallyResizable = true
                 let estimatedHeight = max(
                     clipHeight,
                     max(
@@ -664,156 +759,229 @@ struct CodeContentView: NSViewRepresentable {
             }
             scroll.recordWrappedLayoutSize(scroll.contentView.bounds.size)
         }
+
+        func apply(to scroll: CodeScrollView, restoreScrollOrigin: NSPoint = .zero) {
+            scroll.setAccessibilityLabel(L10n.tr("代码，可选择和滚动", "Code, selectable and scrollable"))
+            let code = desiredCode
+            let fontSize = desiredFontSize
+            let wrapLines = desiredWrapLines
+            let height = desiredDocumentHeight
+            let viewportHeight = desiredViewportHeight
+
+            guard renderedCode != code
+                    || renderedFontSize != fontSize
+                    || renderedWrapLines != wrapLines,
+                  let text = scroll.documentView as? CodeTextView else { return }
+
+            let codeUnchanged = renderedCode == code
+            let fontUnchanged = renderedFontSize == fontSize
+            let previousSelection = codeUnchanged ? text.selectedRange() : nil
+            let attributes = attributes(for: fontSize, wrapLines: wrapLines)
+
+            let canUpdateParagraphStyleInPlace = codeUnchanged
+                && fontUnchanged
+                && renderedWrapLines != nil
+                && renderedWrapLines != wrapLines
+            let canAppend = fontUnchanged
+                && renderedWrapLines == wrapLines
+                && !renderedCode.isEmpty
+                && code.hasPrefix(renderedCode)
+
+            scroll.wrapsLines = wrapLines
+            text.wrapsLines = wrapLines
+            if !codeUnchanged || !fontUnchanged {
+                invalidateWrappedCache()
+            }
+            scroll.invalidateWrappedLayout()
+
+            if wrapLines {
+                scroll.hasHorizontalScroller = false
+                text.isHorizontallyResizable = false
+                text.isVerticallyResizable = true
+                text.autoresizingMask = [.width]
+                text.contentWidth = 0
+                text.textContainer?.widthTracksTextView = true
+                text.textContainer?.heightTracksTextView = false
+
+                if canUpdateParagraphStyleInPlace {
+                    if let storage = text.textStorage,
+                       storage.length > 0,
+                       let paragraphStyle = attributes[.paragraphStyle] {
+                        storage.beginEditing()
+                        storage.addAttribute(
+                            .paragraphStyle,
+                            value: paragraphStyle,
+                            range: NSRange(location: 0, length: storage.length)
+                        )
+                        storage.endEditing()
+                    }
+                } else if canAppend,
+                   let splitIndex = code.utf8.index(code.utf8.startIndex,
+                                                    offsetBy: renderedCode.utf8.count,
+                                                    limitedBy: code.utf8.endIndex),
+                   code[..<splitIndex] == renderedCode,
+                   let storage = text.textStorage {
+                    let suffix = String(code[splitIndex...])
+                    storage.beginEditing()
+                    storage.append(NSAttributedString(string: suffix, attributes: attributes))
+                    storage.endEditing()
+                } else {
+                    text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
+                }
+
+                renderedCode = code
+                renderedFontSize = fontSize
+                renderedWrapLines = true
+                renderedDocumentHeight = height
+
+                let clipWidth = scroll.contentView.bounds.width
+                if clipWidth > 1 {
+                    applyWrappedLayout(to: scroll, clipWidth: clipWidth)
+                } else {
+                    text.frame = NSRect(x: 0, y: 0, width: max(1, clipWidth), height: viewportHeight)
+                    scroll.hasVerticalScroller = height > CodeContentView.maximumHeight
+                }
+            } else {
+                scroll.hasHorizontalScroller = true
+                text.isHorizontallyResizable = true
+                text.isVerticallyResizable = false
+                text.autoresizingMask = []
+                text.textContainer?.widthTracksTextView = false
+                text.textContainer?.heightTracksTextView = false
+
+                let width: CGFloat
+                if canUpdateParagraphStyleInPlace {
+                    let maxWidth: CGFloat
+                    if let cached = CodeMetricsCache.cachedMaxContentWidth(for: code, fontSize: fontSize) {
+                        maxWidth = cached
+                    } else {
+                        maxWidth = CodeContentView.maxContentWidth(in: code, fromUTF8Offset: 0, attributes: attributes)
+                        CodeMetricsCache.storeMaxContentWidth(maxWidth, for: code, fontSize: fontSize)
+                    }
+                    cachedMaxContentWidth = maxWidth
+                    width = maxWidth + CodeContentView.inset * 2
+
+                    text.textContainer?.containerSize = NSSize(width: max(1, width - CodeContentView.inset * 2), height: CGFloat.greatestFiniteMagnitude)
+                    text.contentWidth = max(1, width)
+                    if let storage = text.textStorage,
+                       storage.length > 0,
+                       let paragraphStyle = attributes[.paragraphStyle] {
+                        storage.beginEditing()
+                        storage.addAttribute(
+                            .paragraphStyle,
+                            value: paragraphStyle,
+                            range: NSRange(location: 0, length: storage.length)
+                        )
+                        storage.endEditing()
+                    }
+                } else if canAppend,
+                   let splitIndex = code.utf8.index(code.utf8.startIndex,
+                                                    offsetBy: renderedCode.utf8.count,
+                                                    limitedBy: code.utf8.endIndex),
+                   code[..<splitIndex] == renderedCode,
+                   let storage = text.textStorage {
+                    let suffix = String(code[splitIndex...])
+                    let affectedStartOffset = CodeContentView.lastLineStartUTF8Offset(in: renderedCode)
+                    let affectedWidth = CodeContentView.maxContentWidth(in: code, fromUTF8Offset: affectedStartOffset, attributes: attributes)
+                    cachedMaxContentWidth = max(cachedMaxContentWidth, affectedWidth)
+                    CodeMetricsCache.storeMaxContentWidth(cachedMaxContentWidth, for: code, fontSize: fontSize)
+                    width = cachedMaxContentWidth + CodeContentView.inset * 2
+
+                    text.textContainer?.containerSize = NSSize(width: max(1, width - CodeContentView.inset * 2), height: CGFloat.greatestFiniteMagnitude)
+                    text.contentWidth = max(1, width)
+                    storage.beginEditing()
+                    storage.append(NSAttributedString(string: suffix, attributes: attributes))
+                    storage.endEditing()
+                } else {
+                    // Measure when content or typography changes, never during SwiftUI size proposals.
+                    let maxWidth: CGFloat
+                    if let cached = CodeMetricsCache.cachedMaxContentWidth(for: code, fontSize: fontSize) {
+                        maxWidth = cached
+                    } else {
+                        maxWidth = CodeContentView.maxContentWidth(in: code, fromUTF8Offset: 0, attributes: attributes)
+                        CodeMetricsCache.storeMaxContentWidth(maxWidth, for: code, fontSize: fontSize)
+                    }
+                    cachedMaxContentWidth = maxWidth
+                    width = maxWidth + CodeContentView.inset * 2
+
+                    text.textContainer?.containerSize = NSSize(width: max(1, width - CodeContentView.inset * 2), height: CGFloat.greatestFiniteMagnitude)
+                    text.contentWidth = max(1, width)
+                    text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
+                }
+
+                text.frame = NSRect(x: 0, y: 0, width: max(1, width), height: height)
+                scroll.hasVerticalScroller = height > CodeContentView.maximumHeight
+                if height <= CodeContentView.maximumHeight, scroll.contentView.bounds.origin.y != 0 {
+                    scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: 0))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+                renderedCode = code
+                renderedFontSize = fontSize
+                renderedWrapLines = false
+                renderedDocumentHeight = height
+            }
+
+            if restoreScrollOrigin != .zero {
+                let docSize = text.frame.size
+                let clipSize = scroll.contentView.bounds.size
+                let maxX = max(0, docSize.width - clipSize.width)
+                let maxY = max(0, docSize.height - clipSize.height)
+                let clamped = NSPoint(
+                    x: min(max(0, restoreScrollOrigin.x), maxX),
+                    y: min(max(0, restoreScrollOrigin.y), maxY)
+                )
+                if clamped != .zero {
+                    scroll.contentView.scroll(to: clamped)
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
+            }
+
+            if let previousSelection, previousSelection.location + previousSelection.length <= (text.string as NSString).length {
+                text.setSelectedRange(previousSelection)
+            }
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> CodeScrollView {
-        let scroll = CodeScrollView()
-        scroll.drawsBackground = false
-        scroll.contentView.drawsBackground = false
-        scroll.hasHorizontalScroller = !wrapLines
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.horizontalScroller = TransparentOverlayScroller()
-        scroll.verticalScroller = TransparentOverlayScroller()
-        scroll.wrapsLines = wrapLines
-        let text = CodeTextView()
-        text.wrapsLines = wrapLines
-        text.isEditable = false
-        text.isSelectable = true
-        text.isRichText = false
-        text.autoresizingMask = wrapLines ? [.width] : []
-        text.drawsBackground = false
-        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        text.isHorizontallyResizable = !wrapLines
-        text.isVerticallyResizable = true
-        text.textContainerInset = NSSize(width: Self.inset, height: Self.inset)
-        text.textContainer?.lineFragmentPadding = 0
-        text.textContainer?.widthTracksTextView = wrapLines
-        text.textContainer?.heightTracksTextView = false
-        scroll.documentView = text
+    func makeNSView(context: Context) -> CodeViewportContainerView {
+        let container = CodeViewportContainerView()
         let coordinator = context.coordinator
-        scroll.onWrappedBoundsChange = { [weak coordinator] scrollView, clipWidth in
-            coordinator?.applyWrappedLayout(to: scrollView, clipWidth: clipWidth)
-        }
-        scroll.setAccessibilityLabel(L10n.tr("代码，可选择和滚动", "Code, selectable and scrollable"))
-        return scroll
+        coordinator.desiredCode = code
+        coordinator.desiredFontSize = fontSize
+        coordinator.desiredWrapLines = wrapLines
+        coordinator.desiredDocumentHeight = documentHeight
+        coordinator.desiredViewportHeight = viewportHeight
+        container.coordinator = coordinator
+        return container
     }
 
-    func updateNSView(_ scroll: CodeScrollView, context: Context) {
-        scroll.setAccessibilityLabel(L10n.tr("代码，可选择和滚动", "Code, selectable and scrollable"))
+    func updateNSView(_ container: CodeViewportContainerView, context: Context) {
         let coordinator = context.coordinator
-        guard coordinator.renderedCode != code
-                || coordinator.renderedFontSize != fontSize
-                || coordinator.renderedWrapLines != wrapLines,
-              let text = scroll.documentView as? CodeTextView else { return }
+        let codeChanged = coordinator.desiredCode != code
+        let isStreamAppend = !coordinator.desiredCode.isEmpty && code.hasPrefix(coordinator.desiredCode)
+        let wrapChanged = coordinator.desiredWrapLines != wrapLines
+        if (codeChanged && !isStreamAppend) || wrapChanged {
+            container.savedScrollOrigin = .zero
+        }
 
-        let codeUnchanged = coordinator.renderedCode == code
-        let previousSelection = codeUnchanged ? text.selectedRange() : nil
-        let attributes = coordinator.attributes(for: fontSize, wrapLines: wrapLines)
+        coordinator.desiredCode = code
+        coordinator.desiredFontSize = fontSize
+        coordinator.desiredWrapLines = wrapLines
+        coordinator.desiredDocumentHeight = documentHeight
+        coordinator.desiredViewportHeight = viewportHeight
 
-        let height = documentHeight
-        let canAppend = coordinator.renderedFontSize == fontSize
-            && coordinator.renderedWrapLines == wrapLines
-            && !coordinator.renderedCode.isEmpty
-            && code.hasPrefix(coordinator.renderedCode)
-
-        scroll.wrapsLines = wrapLines
-        text.wrapsLines = wrapLines
-        coordinator.invalidateWrappedCache()
-        scroll.invalidateWrappedLayout()
-
-        if wrapLines {
-            scroll.hasHorizontalScroller = false
-            text.isHorizontallyResizable = false
-            text.isVerticallyResizable = true
-            text.autoresizingMask = [.width]
-            text.contentWidth = 0
-            text.textContainer?.widthTracksTextView = true
-            text.textContainer?.heightTracksTextView = false
-
-            if canAppend,
-               let splitIndex = code.utf8.index(code.utf8.startIndex,
-                                                offsetBy: coordinator.renderedCode.utf8.count,
-                                                limitedBy: code.utf8.endIndex),
-               code[..<splitIndex] == coordinator.renderedCode,
-               let storage = text.textStorage {
-                let suffix = String(code[splitIndex...])
-                storage.beginEditing()
-                storage.append(NSAttributedString(string: suffix, attributes: attributes))
-                storage.endEditing()
-            } else {
-                text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
-            }
-
-            coordinator.renderedCode = code
-            coordinator.renderedFontSize = fontSize
-            coordinator.renderedWrapLines = true
-            coordinator.renderedDocumentHeight = height
-
-            let clipWidth = scroll.contentView.bounds.width
-            if clipWidth > 1 {
-                coordinator.applyWrappedLayout(to: scroll, clipWidth: clipWidth)
-            } else {
-                text.frame = NSRect(x: 0, y: 0, width: max(1, clipWidth), height: viewportHeight)
-                scroll.hasVerticalScroller = height > Self.maximumHeight
-            }
+        if let scroll = container.mountedScrollView {
+            coordinator.apply(to: scroll)
         } else {
-            scroll.hasHorizontalScroller = true
-            text.isHorizontallyResizable = true
-            text.isVerticallyResizable = true
-            text.autoresizingMask = []
-            text.textContainer?.widthTracksTextView = false
-            text.textContainer?.heightTracksTextView = false
-
-            let width: CGFloat
-            if canAppend,
-               let splitIndex = code.utf8.index(code.utf8.startIndex,
-                                                offsetBy: coordinator.renderedCode.utf8.count,
-                                                limitedBy: code.utf8.endIndex),
-               code[..<splitIndex] == coordinator.renderedCode,
-               let storage = text.textStorage {
-                let suffix = String(code[splitIndex...])
-                let affectedStartOffset = Self.lastLineStartUTF8Offset(in: coordinator.renderedCode)
-                let affectedWidth = Self.maxContentWidth(in: code, fromUTF8Offset: affectedStartOffset, attributes: attributes)
-                coordinator.cachedMaxContentWidth = max(coordinator.cachedMaxContentWidth, affectedWidth)
-                width = coordinator.cachedMaxContentWidth + Self.inset * 2
-
-                text.textContainer?.containerSize = NSSize(width: max(1, width - Self.inset * 2), height: CGFloat.greatestFiniteMagnitude)
-                text.contentWidth = max(1, width)
-                storage.beginEditing()
-                storage.append(NSAttributedString(string: suffix, attributes: attributes))
-                storage.endEditing()
-            } else {
-                // Measure when content or typography changes, never during SwiftUI size proposals.
-                let maxWidth = Self.maxContentWidth(in: code, fromUTF8Offset: 0, attributes: attributes)
-                coordinator.cachedMaxContentWidth = maxWidth
-                width = maxWidth + Self.inset * 2
-
-                text.textContainer?.containerSize = NSSize(width: max(1, width - Self.inset * 2), height: CGFloat.greatestFiniteMagnitude)
-                text.contentWidth = max(1, width)
-                text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
-            }
-
-            text.frame = NSRect(x: 0, y: 0, width: max(1, width), height: height)
-            scroll.hasVerticalScroller = height > Self.maximumHeight
-            if height <= Self.maximumHeight, scroll.contentView.bounds.origin.y != 0 {
-                scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: 0))
-                scroll.reflectScrolledClipView(scroll.contentView)
-            }
-            coordinator.renderedCode = code
-            coordinator.renderedFontSize = fontSize
-            coordinator.renderedWrapLines = false
-            coordinator.renderedDocumentHeight = height
-        }
-
-        if let previousSelection, previousSelection.location + previousSelection.length <= (text.string as NSString).length {
-            text.setSelectedRange(previousSelection)
+            container.evaluateVisibility()
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CodeScrollView, context: Context) -> CGSize? {
+    static func dismantleNSView(_ container: CodeViewportContainerView, coordinator: Coordinator) {
+        container.dismantle()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: CodeViewportContainerView, context: Context) -> CGSize? {
         let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? 0
         guard wrapLines else {
             return CGSize(width: width, height: viewportHeight)
@@ -884,11 +1052,13 @@ final class MarkdownTableBlockCache {
 }
 
 private struct MarkdownTextBlock: View, Equatable {
-    @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
     let text: String
+    let fontSize: Double
     @State private var blocksCache = MarkdownTableBlockCache()
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.fontSize == rhs.fontSize
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

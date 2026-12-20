@@ -47,7 +47,7 @@ struct ChatView: View {
     @State private var showingIconPicker = false
 
     private static func shouldDisplayConversation(_ conversation: Conversation) -> Bool {
-        !conversation.messages.isEmpty
+        conversation.hasMessages
             || conversation.toolCount > 0
             || conversation.generating
             || conversation.loading
@@ -948,7 +948,7 @@ private struct UserMessageBubbleContent: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !text.isEmpty { MarkdownView(text: text) }
+            if !text.isEmpty { MarkdownView(text: text).equatable() }
             ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
                 SentAttachmentView(attachment: attachment)
                     .equatable()
@@ -1002,6 +1002,7 @@ private struct AssistantMessageContent: View, Equatable {
                     MarkdownView(text: text, media: MediaPresentation(
                         conversation: conversation, messageID: messageID, store: store, preview: previewImage
                     ))
+                    .equatable()
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(
