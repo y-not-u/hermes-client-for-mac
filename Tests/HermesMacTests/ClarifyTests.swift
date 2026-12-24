@@ -57,12 +57,36 @@ import XCTest
         XCTAssertTrue(request.isComplete)
     }
 
+    func testClarifyPanelTracksLiveRequestsAcrossSessions() throws {
+        let store = AppStore()
+        store.connected = true
+        store.selectedProfile = "a"
+        store.selectedSession = "chat"
+        let chat = Conversation(key: try XCTUnwrap(store.currentKey))
+        let background = Conversation(key: ConversationKey(service: store.service, profile: "b", storedID: "other"))
+        store.conversations = [chat.key: chat, background.key: background]
+        chat.clarifyRequests = [try XCTUnwrap(ClarifyRequest(frame([singleChoice])))]
+        background.clarifyRequests = [ClarifyRequest(id: "next", questions: chat.clarifyRequests[0].questions)]
+        XCTAssertTrue(store.pendingClarify()?.conversation === chat)
+        XCTAssertTrue(store.pendingClarify(preferring: background.key)?.conversation === background)
+        chat.clarifyRequests[0].deferred = true
+        XCTAssertTrue(store.pendingClarify()?.conversation === background)
+        XCTAssertEqual(chat.clarifyRequests.count, 1)
+        background.inboxResult = true
+        XCTAssertNil(store.pendingClarify())
+        background.inboxResult = false
+        store.connected = false
+        XCTAssertNil(store.pendingClarify())
+        store.connected = true
+        background.apply(type: "request.cancel", payload: .object(["id": .string("next")]), visible: false)
+        XCTAssertNil(store.pendingClarify())
+    }
+
     func testIncompleteRequestRequiresEveryQuestion() throws {
         var request = try XCTUnwrap(ClarifyRequest(frame([singleChoice, multiChoice, openEnded])))
         request.selectedChoices["q0"] = ["staging"]
         XCTAssertFalse(request.isComplete)
-        // Locked set: questions still needing input, ignoring staged choices.
-        XCTAssertEqual(request.unanswered.map(\.qid), ["q0", "q1", "q2"])
+        XCTAssertEqual(request.unanswered.map(\.qid), ["q1", "q2"])
         XCTAssertEqual(request.result().keys.sorted(), ["q0"])
         // A blank draft never counts as an answer.
         request.drafts["q2"] = "   "
@@ -100,6 +124,7 @@ import XCTest
         c.clarifyRequests = [ClarifyRequest(frame([singleChoice, multiChoice, openEnded]))!]
         c.clarifyRequests[0].selectedChoices = ["q0": ["prod"]]
         c.clarifyRequests[0].drafts = ["q2": "先行备份"]
+        c.clarifyRequests[0].deferred = true
         c.snapshot(.object([
             "session_id": .string("runtime"), "running": .bool(true), "messages_omitted": .bool(true),
             "open_requests": .array([frame([singleChoice, multiChoice, openEnded])])
@@ -108,6 +133,7 @@ import XCTest
         // The staged answer survives the replay; only empty state is rebuilt from scratch.
         XCTAssertEqual(c.clarifyRequests.first?.choices(for: "q0"), ["prod"])
         XCTAssertEqual(c.clarifyRequests.first?.drafts["q2"], "先行备份")
+        XCTAssertTrue(c.clarifyRequests[0].deferred)
     }
 
     func testSnapshotWithoutReplayDropsAnsweredCard() {

@@ -534,7 +534,7 @@ struct CodeContentView: NSViewRepresentable {
         }
     }
 
-    final class CodeScrollView: NSScrollView {
+    final class CodeScrollView: OverlayScrollView {
         var wrapsLines: Bool = false
         var onWrappedBoundsChange: ((CodeScrollView, CGFloat) -> Void)?
         private var lastWrappedLayoutSize: CGSize = .zero

@@ -819,11 +819,14 @@ import AppKit
     }
 
     func testCleanScrollerOptimizationAndTransparentScroller() {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        XCTAssertTrue(TransparentOverlayScroller.isCompatibleWithOverlayScrollers)
+
+        let scroll = OverlayScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
         scroll.hasVerticalScroller = true
         let overlayScroller = TransparentOverlayScroller(frame: NSRect(x: 0, y: 0, width: 14, height: 100))
         scroll.verticalScroller = overlayScroller
-        scroll.scrollerStyle = .overlay
+        scroll.scrollerStyle = .legacy
+        XCTAssertEqual(scroll.scrollerStyle, .overlay)
         XCTAssertEqual(scroll.verticalScroller?.scrollerStyle, .overlay)
 
         // Verify drawing works cleanly without errors
@@ -856,7 +859,7 @@ import AppKit
         let hosting = NSHostingView(rootView: view)
         hosting.frame = NSRect(x: 0, y: 0, width: 200, height: 200)
         hosting.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
 
         var found: NSScrollView?
         func traverse(_ v: NSView) {
@@ -868,6 +871,78 @@ import AppKit
         XCTAssertEqual(found?.drawsBackground, false)
         XCTAssertEqual(found?.contentView.drawsBackground, false)
         XCTAssertEqual(found?.scrollerStyle, .overlay)
+    }
+
+    func testCleanScrollBarsConfiguresEachSiblingScrollViewAndSurvivesLegacyReset() {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        defer { window.close() }
+
+        let view = HStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                Text("Rail")
+            }
+            .frame(width: 60)
+
+            ScrollView {
+                VStack {
+                    ForEach(0..<40, id: \.self) { index in
+                        Text("Session \(index)")
+                    }
+                }
+            }
+            .cleanScrollBars()
+            .frame(width: 220)
+
+            ScrollView {
+                VStack {
+                    ForEach(0..<40, id: \.self) { index in
+                        Text("Message \(index)")
+                    }
+                }
+            }
+            .cleanScrollBars()
+        }
+
+        let hosting = NSHostingView(rootView: view)
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+
+        var scrollViews: [NSScrollView] = []
+        func collect(_ v: NSView) {
+            if let s = v as? NSScrollView {
+                scrollViews.append(s)
+                return
+            }
+            for sub in v.subviews { collect(sub) }
+        }
+        collect(hosting)
+
+        XCTAssertEqual(scrollViews.count, 3)
+        let configured = Array(scrollViews.dropFirst())
+        for scroll in configured {
+            XCTAssertEqual(scroll.scrollerStyle, .overlay)
+            XCTAssertEqual(scroll.verticalScroller?.scrollerStyle, .overlay)
+            XCTAssertFalse(scroll.drawsBackground)
+            XCTAssertFalse(scroll.contentView.drawsBackground)
+        }
+
+        // Simulate AppKit resetting scrollerStyle to .legacy (e.g. external mouse preference).
+        for scroll in configured {
+            scroll.scrollerStyle = .legacy
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        for scroll in configured {
+            XCTAssertEqual(scroll.scrollerStyle, .overlay)
+            XCTAssertEqual(scroll.verticalScroller?.scrollerStyle, .overlay)
+        }
     }
 
     func testCleanScrollStyleOnlyChangesTheSelectedScrollView() {

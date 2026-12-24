@@ -148,6 +148,7 @@ enum DeliveryStatus: Equatable {
     @ObservationIgnored var notifiedApprovalIDs: Set<String> = []
     var submittingApprovals: Set<String> = []
     var approvalErrors: [String: String] = [:]
+    @ObservationIgnored var notifiedClarifyIDs: Set<String> = []
     var clarifyRequests: [ClarifyRequest] = []
     var submittingClarify: Set<String> = []
     var clarifyErrors: [String: String] = [:]

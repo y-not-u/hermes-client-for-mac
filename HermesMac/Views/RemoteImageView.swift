@@ -154,6 +154,7 @@ struct ImagePreviewView: View {
                             .padding(12)
                             .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
                     }
+                    .cleanScrollBars()
                 } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             }
             HStack(spacing: 12) {

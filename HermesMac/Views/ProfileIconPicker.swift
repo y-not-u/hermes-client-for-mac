@@ -101,6 +101,7 @@ struct ProfileIconPicker: View {
                 }
                 .padding(.vertical, 2)
             }
+            .cleanScrollBars()
             .frame(maxHeight: 330)
 
             Divider()

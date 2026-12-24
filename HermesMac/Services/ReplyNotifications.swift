@@ -47,6 +47,15 @@ import OSLog
         updateDockBadge(nil)
     }
 
+    func clarifyRequested(profile: String) {
+        send(
+            title: L10n.tr("\(profile) 等待你回答", "\(profile) needs your input"),
+            text: "",
+            fallback: L10n.tr("打开 Hermes 回答问题，继续当前任务。", "Open Hermes to answer and continue the task."),
+            kind: "clarify"
+        )
+    }
+
     func approvalRequested(profile: String, description: String) {
         send(
             title: L10n.tr("\(profile) 等待审批", "\(profile) awaiting approval"),

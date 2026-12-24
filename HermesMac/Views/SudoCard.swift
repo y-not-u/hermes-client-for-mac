@@ -46,6 +46,7 @@ struct SudoCard: View {
                         .textSelection(.enabled)
                         .padding(8)
                 }
+                .cleanScrollBars()
                 .frame(maxHeight: 140)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay {

@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 import Security
 @testable import HermesMac
@@ -31,7 +33,9 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         let (data, _) = try await URLSession.shared.data(for: request)
         return try JSONDecoder().decode(JSON.self, from: data)
     }
-    private func prepare(onApprovalRequested: @escaping @MainActor (ConversationKey, String, String) -> Void = { _, _, _ in }) async throws -> (AppStore, HermesClient, UserDefaults, String) {
+    private func prepare(isAppActive: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? true },
+                         onClarifyRequested: @escaping @MainActor (String) -> Void = { _ in },
+                         onApprovalRequested: @escaping @MainActor (ConversationKey, String, String) -> Void = { _, _, _ in }) async throws -> (AppStore, HermesClient, UserDefaults, String) {
         guard !address.isEmpty else { throw XCTSkip("Run script/test.sh to enable real URLSession protocol integration tests") }
         _ = try await fixture(["action": .string("reset")])
         let name = "HermesMacTests-" + UUID().uuidString
@@ -42,7 +46,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         let store = AppStore(local: local, makeClient: { requested in
             if requested == client.service { return client }
             return try HermesClient(address: requested, credentials: Credentials(sessionToken: "fixture-token"))
-        }, onApprovalRequested: onApprovalRequested)
+        }, isAppActive: isAppActive, onClarifyRequested: onClarifyRequested, onApprovalRequested: onApprovalRequested)
         await store.connect()
         XCTAssertTrue(store.connected, store.error ?? "failed connection")
         return (store, client, defaults, name)
@@ -1017,8 +1021,31 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         _ = try await fixture(body)
     }
 
-    func testClarifyRequestIsAnsweredAndCleared() async throws {
+    func testClarifyPresentsAndWithdrawsWindowSheet() async throws {
+        _ = NSApplication.shared
         let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "question"
+        await store.send()
+        let conversation = try XCTUnwrap(store.current)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ContentView(store: store).defaultAppStorage(defaults))
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(window.attachedSheet)
+        try await deliverClarify(conversation.key.storedID)
+        try await eventually { window.attachedSheet != nil }
+        _ = try await fixture(["action": .string("cancel_request"), "stored_id": .string(conversation.key.storedID),
+                               "id": .string("srq-clarify"), "reason": .string("timeout")])
+        try await eventually { window.attachedSheet == nil }
+    }
+
+    func testClarifyRequestIsAnsweredAndCleared() async throws {
+        var notifications: [String] = []
+        let (store, client, defaults, name) = try await prepare(isAppActive: { false }, onClarifyRequested: { notifications.append($0) })
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
         store.draft = "question"
         await store.send()
@@ -1027,7 +1054,8 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         try await eventually { conversation.clarifyRequests.count == 1 }
 
         let request = try XCTUnwrap(conversation.clarifyRequests.first)
-        XCTAssertEqual(request.id, "srq-clarify")
+        XCTAssertEqual(notifications.count, 1)
+        XCTAssertEqual(store.pendingClarify()?.request.id, "srq-clarify")
         XCTAssertEqual(request.questions.map(\.qid), ["q0", "q1", "q2"])
         XCTAssertFalse(request.isComplete)
         // An incomplete card never submits.
@@ -1045,6 +1073,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
 
         await store.submitClarify(conversation.clarifyRequests[0], conversation: conversation)
         XCTAssertTrue(conversation.clarifyRequests.isEmpty)
+        XCTAssertNil(store.pendingClarify())
         XCTAssertNil(conversation.clarifyErrors[request.id])
         XCTAssertTrue(conversation.submittingClarify.isEmpty)
 
@@ -1096,7 +1125,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.openSession(conversation.key.storedID)
         try await eventually { !conversation.clarifyRequests.isEmpty }
         let request = try XCTUnwrap(conversation.clarifyRequests.first)
-        XCTAssertEqual(request.id, "srq-resume")
+        XCTAssertEqual(store.pendingClarify()?.request.id, "srq-resume")
         XCTAssertEqual(request.questions.map(\.qid), ["q0", "q1", "q2"])
     }
 

@@ -58,6 +58,7 @@ struct ClarifyRequest: Identifiable, Equatable {
     var lockedAnswers: [String: String] = [:]
     /// The question currently accepting free text (an open-ended question, or "Other" picked).
     var typingQID: String?
+    var deferred = false
     var drafts: [String: String] = [:]
     var selectedChoices: [String: [String]] = [:]
 
@@ -79,23 +80,17 @@ struct ClarifyRequest: Identifiable, Equatable {
         }
     }
 
-    /// Questions the server has not locked yet (an answer the user only staged still counts here).
-    var unanswered: [ClarifyQuestion] { questions.filter { lockedAnswers[$0.qid] == nil } }
-
-    /// Complete when every question has an answer, either locked by the server or staged here.
-    /// Staged answers count: the card's submit button must enable as soon as the user has answered
-    /// every question, without waiting for the server to lock each one.
-    var isComplete: Bool {
-        for question in questions where lockedAnswers[question.qid] == nil {
-            guard let answer = pendingAnswer(question.qid), !answer.isEmpty else { return false }
-        }
-        return true
+    var unanswered: [ClarifyQuestion] {
+        questions.filter { !isLocked($0.qid) && (pendingAnswer($0.qid) ?? "").isEmpty }
     }
+
+    var isComplete: Bool { unanswered.isEmpty }
 
     /// A copy of this request with `other`'s staged (unsent) answers applied. A reconnect replay
     /// re-delivers the request without them, and the user should not lose what they already picked.
     func mergingStaged(_ other: ClarifyRequest) -> ClarifyRequest {
         var merged = self
+        merged.deferred = other.deferred
         merged.drafts = drafts.merging(other.drafts) { _, staged in staged }
         merged.selectedChoices = selectedChoices.merging(other.selectedChoices) { _, staged in staged }
         if other.typingQID != nil { merged.typingQID = other.typingQID }

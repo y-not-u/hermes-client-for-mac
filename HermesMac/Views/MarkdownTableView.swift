@@ -178,6 +178,7 @@ struct MarkdownTableView: View, Equatable {
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
+        .cleanScrollBars()
         // A nested horizontal scroll view must not derive an unbounded ideal
         // height through Grid while the transcript is also laying out/scrolling.
         .frame(height: layout.height)

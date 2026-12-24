@@ -108,6 +108,7 @@ enum ConnectionStatus: Equatable {
     @ObservationIgnored private let imageCache = RemoteImageCache()
     @ObservationIgnored private let makeClient: (String) throws -> HermesClient
     @ObservationIgnored private let isAppActive: @MainActor () -> Bool
+    @ObservationIgnored private let onClarifyRequested: @MainActor (String) -> Void
     @ObservationIgnored private let onApprovalRequested: @MainActor (ConversationKey, String, String) -> Void
     @ObservationIgnored private let onReplyCompleted: @MainActor (ConversationKey, String, String) -> Void
     private var generation = UUID()
@@ -164,12 +165,14 @@ enum ConnectionStatus: Equatable {
     init(local: LocalState? = nil, makeClient: ((String) throws -> HermesClient)? = nil,
          isAppActive: @escaping @MainActor () -> Bool = { NSApp?.isActive ?? true },
          onReplyCompleted: @escaping @MainActor (ConversationKey, String, String) -> Void = { _, _, _ in },
+         onClarifyRequested: @escaping @MainActor (String) -> Void = { _ in },
          onApprovalRequested: @escaping @MainActor (ConversationKey, String, String) -> Void = { _, _, _ in }) {
         let state = local ?? LocalState()
         self.local = state; address = state.address
         self.makeClient = makeClient ?? { try HermesClient(address: $0) }
         self.isAppActive = isAppActive
         self.onReplyCompleted = onReplyCompleted
+        self.onClarifyRequested = onClarifyRequested
         self.onApprovalRequested = onApprovalRequested
     }
     var service: String { client?.service ?? address }
@@ -787,6 +790,7 @@ enum ConnectionStatus: Equatable {
     }
     private func bind(_ c: Conversation) {
         notifyPendingApprovals(in: c)
+        notifyPendingClarifications(in: c)
         guard let id = c.runtimeID, !id.isEmpty else { return }; routes[id] = c.key
         for frame in earlyFrames.removeValue(forKey: id) ?? [] { route(frame) }
     }
@@ -1055,6 +1059,31 @@ enum ConnectionStatus: Equatable {
             c.approvalErrors[approval.id] = L10n.tr("审批提交失败：\(error.localizedDescription)", "Failed to submit approval: \(error.localizedDescription)")
         }
     }
+
+    func pendingClarify(preferring key: ConversationKey? = nil) -> (conversation: Conversation, request: ClarifyRequest)? {
+        guard connected else { return nil }
+        func pending(in c: Conversation) -> ClarifyRequest? {
+            guard c.key.service == service, !c.inboxResult, !c.uncertain else { return nil }
+            return c.clarifyRequests.first { !$0.deferred }
+        }
+        if let key, let c = conversations[key], let request = pending(in: c) { return (c, request) }
+        if let current, let request = pending(in: current) { return (current, request) }
+        for c in conversations.values {
+            if let request = pending(in: c) { return (c, request) }
+        }
+        return nil
+    }
+
+    private func notifyPendingClarifications(in c: Conversation) {
+        guard !c.inboxResult else { return }
+        c.notifiedClarifyIDs.formIntersection(c.clarifyRequests.map(\.id))
+        for request in c.clarifyRequests where c.notifiedClarifyIDs.insert(request.id).inserted {
+            if !isAppActive() {
+                onClarifyRequested(profiles.first { $0.name == c.key.profile }?.displayName ?? c.key.profile)
+            }
+        }
+    }
+
     /// Stage a picked choice for one question. Multi-select questions accumulate; single-select
     /// questions replace the previous pick. Picking a choice clears the "Other" text draft.
     func selectClarifyChoice(_ request: ClarifyRequest, conversation c: Conversation, qid: String, choice: String) {
@@ -1321,6 +1350,7 @@ enum ConnectionStatus: Equatable {
                 guard c.clarifyRequests[index].questions != request.questions else { return }
                 c.clarifyRequests[index] = request
             } else { c.clarifyRequests.append(request) }
+            notifyPendingClarifications(in: c)
         } else if frame["method"].string == "secret" {
             guard let request = SecretRequest(frame) else {
                 guard !c.inboxResult else { return }

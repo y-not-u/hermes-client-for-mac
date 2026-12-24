@@ -43,6 +43,8 @@ import OSLog
         _ = Self.instanceLock
         _store = State(initialValue: AppStore(onReplyCompleted: { _, profile, text in
             ReplyNotifications.shared.replyCompleted(profile: profile, text: text)
+        }, onClarifyRequested: { profile in
+            ReplyNotifications.shared.clarifyRequested(profile: profile)
         }, onApprovalRequested: { _, profile, description in
             ReplyNotifications.shared.approvalRequested(profile: profile, description: description)
         }))

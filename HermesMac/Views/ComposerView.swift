@@ -144,6 +144,7 @@ private struct AttachmentStripView: View {
                     }
                 }
             }
+            .cleanScrollBars()
             .frame(height: 48)
             if store.sendingAttachments || isRunning {
                 Text(store.sendingAttachments ? L10n.tr("正在上传附件…", "Uploading attachments…") : L10n.tr("附件将在当前回复结束后可发送", "Attachments can be sent after the current reply finishes"))
@@ -336,7 +337,7 @@ struct ComposerTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = OverlayScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay

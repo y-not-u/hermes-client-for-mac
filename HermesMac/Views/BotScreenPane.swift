@@ -158,6 +158,7 @@ struct BotScreenPane: View {
                     }
                 }.padding(20)
             }
+            .cleanScrollBars()
         } else if let blocker = store.status?.blocker {
             emptyState(L10n.tr("电脑暂时无法启动", "Computer Cannot Start Right Now"), icon: "desktopcomputer.trianglebadge.exclamationmark", detail: blocker)
         } else if store.status?.running == false {

@@ -72,6 +72,7 @@ struct InboxView: View {
                         }
                     }
                 }
+                .cleanScrollBars()
             }
             .frame(minWidth: 240, idealWidth: 300, maxWidth: 380)
 
