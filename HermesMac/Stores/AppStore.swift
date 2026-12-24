@@ -1112,14 +1112,19 @@ enum ConnectionStatus: Equatable {
         updated.drafts[qid] = text
         c.clarifyRequests[index] = updated
     }
-    /// Send the staged answers. The server resolves the waiting tool as soon as the last answer
-    /// arrives, so the card is removed on success and kept with an error otherwise.
     func submitClarify(_ request: ClarifyRequest, conversation c: Conversation) async {
+        await respondToClarify(request, conversation: c, skip: false)
+    }
+
+    func cancelClarify(_ request: ClarifyRequest, conversation c: Conversation) async {
+        await respondToClarify(request, conversation: c, skip: true)
+    }
+
+    private func respondToClarify(_ original: ClarifyRequest, conversation c: Conversation, skip: Bool) async {
         guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
-              c.clarifyRequests.contains(where: { $0.id == request.id }), !c.uncertain, connected,
-              !c.submittingClarify.contains(request.id) else { return }
-        guard let index = c.clarifyRequests.firstIndex(where: { $0.id == request.id }) else { return }
-        guard c.clarifyRequests[index].isComplete else {
+              connected, !c.uncertain, !c.submittingClarify.contains(original.id),
+              let request = c.clarifyRequests.first(where: { $0.id == original.id && $0.promptGeneration == original.promptGeneration }) else { return }
+        guard skip || request.isComplete else {
             c.clarifyErrors[request.id] = L10n.tr("还有问题没有回答", "Some questions are still unanswered")
             return
         }
@@ -1128,34 +1133,27 @@ enum ConnectionStatus: Equatable {
         c.clarifyErrors.removeValue(forKey: request.id)
         defer { c.submittingClarify.remove(request.id); pruneConversationCache() }
         do {
-            let result = c.clarifyRequests[index].result()
-            try await client.respond(id: request.id, result: .object(["answers": .object(result), "outcome": .string("submitted")]))
+            if let generation = request.promptGeneration {
+                guard let runtime = c.runtimeID, !runtime.isEmpty,
+                      let answer = skip ? "" : request.pendingAnswer(request.id) else {
+                    throw ClientError(message: L10n.tr("请刷新会话后重试", "Refresh the session and try again."))
+                }
+                let result = try await client.execute(.clarifyRespond(
+                    profile: c.key.profile, runtimeID: runtime, executionGeneration: generation,
+                    promptID: request.id, answer: answer
+                ))
+                guard ["resolved", "already_resolved"].contains(result["status"].string) else {
+                    throw ClientError(message: L10n.tr("服务端未确认此回答", "Server did not confirm this answer."))
+                }
+            } else {
+                let result: JSON = skip ? .object([:]) : .object(["answers": .object(request.result()), "outcome": .string("submitted")])
+                try await client.respond(id: request.id, result: result)
+            }
             guard epoch == generation else { return }
-            c.clarifyRequests.removeAll { $0.id == request.id }
-            c.clarifyErrors.removeValue(forKey: request.id)
+            c.clarifyRequests.removeAll { $0.id == request.id && $0.promptGeneration == request.promptGeneration }
         } catch {
-            guard epoch == generation else { return }
+            guard epoch == generation, c.clarifyRequests.contains(where: { $0.id == request.id }) else { return }
             c.clarifyErrors[request.id] = L10n.tr("澄清回答提交失败：\(error.localizedDescription)", "Failed to submit clarification answers: \(error.localizedDescription)")
-        }
-    }
-    /// Decline every open question: the tool reports them as skipped and the turn continues.
-    func cancelClarify(_ request: ClarifyRequest, conversation c: Conversation) async {
-        guard !c.inboxResult, let client, c.key.service == client.service, conversations[c.key] === c,
-              c.clarifyRequests.contains(where: { $0.id == request.id }),
-              !c.submittingClarify.contains(request.id) else { return }
-        let epoch = generation
-        c.submittingClarify.insert(request.id)
-        c.clarifyErrors.removeValue(forKey: request.id)
-        defer { c.submittingClarify.remove(request.id); pruneConversationCache() }
-        do {
-            // An empty result is "cancel all" for the server's clarify bridge (`_clarify_block`),
-            // distinct from the -32601 a client sends when it has no handler at all.
-            try await client.respond(id: request.id, result: .object([:]))
-            guard epoch == generation else { return }
-            c.clarifyRequests.removeAll { $0.id == request.id }
-        } catch {
-            guard epoch == generation else { return }
-            c.clarifyErrors[request.id] = L10n.tr("无法取消澄清请求：\(error.localizedDescription)", "Could not cancel clarification request: \(error.localizedDescription)")
         }
     }
     /// Send a captured secret value back to the server (`{value: "<secret>"}`).
@@ -1391,6 +1389,7 @@ enum ConnectionStatus: Equatable {
         let wasGenerating = conversation.generating
         let active = isAppActive()
         conversation.apply(type: type, payload: payload, visible: active && visibleConversationKey == conversation.key)
+        if type == "clarify.request" { notifyPendingClarifications(in: conversation) }
         if type == "approval.request" {
             notifyPendingApprovals(in: conversation)
         }

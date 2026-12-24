@@ -247,23 +247,23 @@ enum DeliveryStatus: Equatable {
         let liveApprovals = Set(approvals.map(\.id))
         submittingApprovals.formIntersection(liveApprovals)
         approvalErrors = approvalErrors.filter { liveApprovals.contains($0.key) }
-        // A reconnect replay re-delivers unanswered clarify requests the same way; keep any
-        // answer the user already staged for the same request id.
-        let stagedClarify = clarifyRequests
-        var replayedClarify: [ClarifyRequest] = []
-        for frame in json["open_requests"].array where frame["method"].string == "clarify" {
-            guard let replayed = ClarifyRequest(frame) else { continue }
-            if let existing = stagedClarify.first(where: { $0.id == replayed.id }), existing.questions == replayed.questions {
-                replayedClarify.append(replayed.mergingStaged(existing))
+        // Each list is authoritative only for its own transport. Metadata-only snapshots omit them.
+        var replayed = clarifyRequests.filter {
+            json[$0.promptGeneration == nil ? "open_requests" : "prompts"] == .null
+        }
+        let batches = json["open_requests"].array.filter { $0["method"].string == "clarify" }.compactMap(ClarifyRequest.init)
+        let prompts = json["prompts"].array.filter { $0["kind"].string == "clarify" }.compactMap {
+            ClarifyRequest(prompt: $0, generation: json["execution_generation"].int)
+        }
+        for request in batches + prompts where !replayed.contains(where: { $0.id == request.id }) {
+            if let staged = clarifyRequests.first(where: { $0.id == request.id && $0.promptGeneration == request.promptGeneration }),
+               staged.questions == request.questions {
+                replayed.append(request.mergingStaged(staged))
             } else {
-                replayedClarify.append(replayed)
+                replayed.append(request)
             }
         }
-        // `open_requests` is authoritative when the snapshot carries it: a clarify absent from the
-        // list was answered or withdrawn, so its card must go. A metadata-only snapshot that omits
-        // the field leaves the cards on screen untouched.
-        if json["open_requests"] == .null { replayedClarify = stagedClarify }
-        clarifyRequests = replayedClarify
+        clarifyRequests = replayed
         let liveClarify = Set(clarifyRequests.map(\.id))
         submittingClarify.formIntersection(liveClarify)
         clarifyErrors = clarifyErrors.filter { liveClarify.contains($0.key) }
@@ -482,6 +482,17 @@ enum DeliveryStatus: Equatable {
                     break
                 }
             }
+        case "clarify.request":
+            guard let request = ClarifyRequest(prompt: payload, generation: executionGeneration),
+                  !clarifyRequests.contains(where: { $0.id == request.id }) else { break }
+            clarifyRequests.append(request)
+        case "clarify.settled":
+            let id = payload["prompt_id"].string
+            guard let index = clarifyRequests.firstIndex(where: { $0.id == id && $0.promptGeneration != nil }),
+                  payload["execution_generation"].int == nil || payload["execution_generation"].int == clarifyRequests[index].promptGeneration else { break }
+            clarifyRequests.remove(at: index)
+            submittingClarify.remove(id)
+            clarifyErrors.removeValue(forKey: id)
         case "approval.request":
             let promptID = payload["prompt_id"].string
             guard !promptID.isEmpty else { break }

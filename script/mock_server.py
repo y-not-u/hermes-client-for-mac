@@ -476,7 +476,7 @@ class Fixture:
                 result = {'status': 'queued' if session['running'] and params.get('queued') else 'streaming'}
             session['running'] = True
             session['messages'].append({'role': 'user', 'content': params['text']})
-        elif method == 'approval.respond':
+        elif method in ('approval.respond', 'clarify.respond'):
             pid = params.get('prompt_id', '')
             if pid == 'already':
                 result = {'status': 'already_resolved', 'prompt_id': pid}

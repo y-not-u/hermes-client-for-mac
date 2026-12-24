@@ -136,6 +136,22 @@ import XCTest
         XCTAssertTrue(c.clarifyRequests[0].deferred)
     }
 
+    func testPromptAndBatchSnapshotsReconcileIndependently() throws {
+        let c = Conversation(key: ConversationKey(service: "fixture", profile: "a", storedID: "stored"))
+        let prompt: JSON = .object(["kind": .string("clarify"), "prompt_id": .string("clr-1"),
+                                    "execution_generation": .number(5), "question": .string("Why?")])
+        c.snapshot(.object(["prompts": .array([prompt]), "open_requests": .array([frame([singleChoice])])]))
+        let index = try XCTUnwrap(c.clarifyRequests.firstIndex { $0.id == "clr-1" })
+        c.clarifyRequests[index].drafts["clr-1"] = "draft"
+        c.apply(type: "clarify.request", payload: prompt, visible: false)
+        XCTAssertEqual(c.clarifyRequests.count, 2)
+        c.snapshot(.object(["prompts": .array([prompt]), "open_requests": .array([])]))
+        XCTAssertEqual(c.clarifyRequests.map(\.id), ["clr-1"])
+        XCTAssertEqual(c.clarifyRequests.first?.pendingAnswer("clr-1"), "draft")
+        c.snapshot(.object(["prompts": .array([])]))
+        XCTAssertTrue(c.clarifyRequests.isEmpty)
+    }
+
     func testSnapshotWithoutReplayDropsAnsweredCard() {
         let c = Conversation(key: ConversationKey(service: "fixture", profile: "a", storedID: "stored"))
         c.clarifyRequests = [ClarifyRequest(frame([singleChoice]))!]

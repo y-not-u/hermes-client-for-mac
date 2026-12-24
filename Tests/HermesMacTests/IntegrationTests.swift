@@ -1021,6 +1021,57 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         _ = try await fixture(body)
     }
 
+    func testClarifyPromptEventUsesRespondAndWaitsForConfirmation() async throws {
+        let (store, client, defaults, name) = try await prepare()
+        defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
+        store.draft = "question"
+        await store.send()
+        let c = try XCTUnwrap(store.current)
+        func deliver(_ id: String, type: String = "clarify.request") async throws {
+            let payload: JSON = .object([
+                "kind": .string("clarify"), "prompt_id": .string(id), "execution_generation": .number(7),
+                "question": .string("Which targets?"), "multi_select": .bool(true),
+                "choices": .array([.string("web (Recommended)"), .string("api")])
+            ])
+            _ = try await fixture(["action": .string("emit"), "stored_id": .string(c.key.storedID),
+                                   "frame": .object(["method": .string("event"),
+                                                     "params": .object(["type": .string(type), "payload": payload])])])
+        }
+        try await deliver("clr-1")
+        try await eventually { store.pendingClarify()?.request.id == "clr-1" }
+        let request = try XCTUnwrap(c.clarifyRequests.first)
+        XCTAssertTrue(c.approvals.isEmpty)
+        let qid = try XCTUnwrap(request.questions.first?.qid)
+        for choice in ["web (Recommended)", "api"] {
+            store.selectClarifyChoice(request, conversation: c, qid: qid, choice: choice)
+        }
+        await store.submitClarify(request, conversation: c)
+        XCTAssertTrue(c.clarifyRequests.isEmpty)
+        try await deliver("already")
+        try await eventually { c.clarifyRequests.count == 1 }
+        let skip = try XCTUnwrap(c.clarifyRequests.first)
+        await store.cancelClarify(skip, conversation: c)
+        XCTAssertTrue(c.clarifyRequests.isEmpty)
+        let stats = try await fixture(["action": .string("stats")])
+        let calls = stats["requests"].array.filter { $0["method"].string == "clarify.respond" }
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls.first?["params"], .object([
+            "profile": .string(c.key.profile), "session_id": .string(try XCTUnwrap(c.runtimeID)),
+            "execution_generation": .number(7), "prompt_id": .string("clr-1"),
+            "answer": .string("[\"web\",\"api\"]")
+        ]))
+        XCTAssertEqual(calls.last?["params"]["answer"], .string(""))
+        try await deliver("expired")
+        try await eventually { c.clarifyRequests.count == 1 }
+        let expired = try XCTUnwrap(c.clarifyRequests.first)
+        await store.cancelClarify(expired, conversation: c)
+        XCTAssertNotNil(c.clarifyErrors["expired"])
+        XCTAssertEqual(c.clarifyRequests.first?.id, "expired")
+        try await deliver("expired", type: "clarify.settled")
+        try await eventually { c.clarifyRequests.isEmpty }
+        XCTAssertTrue(c.clarifyErrors.isEmpty)
+    }
+
     func testClarifyPresentsAndWithdrawsWindowSheet() async throws {
         _ = NSApplication.shared
         let (store, client, defaults, name) = try await prepare()

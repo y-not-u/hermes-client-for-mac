@@ -76,7 +76,7 @@ struct ClarifyCard: View {
             }
 
             HStack(spacing: 10) {
-                Button(L10n.tr("取消本轮提问", "Cancel Questions")) { Task { await store.cancelClarify(request, conversation: conversation) } }
+                Button(request.promptGeneration == nil ? L10n.tr("取消本轮提问", "Cancel Questions") : L10n.tr("跳过此题", "Skip Question")) { Task { await store.cancelClarify(request, conversation: conversation) } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 

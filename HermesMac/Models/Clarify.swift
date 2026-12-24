@@ -54,6 +54,8 @@ struct ClarifyQuestion: Identifiable, Equatable {
 struct ClarifyRequest: Identifiable, Equatable {
     let id: String
     let questions: [ClarifyQuestion]
+    // A per-question prompt is answered by clarify.respond. A batch uses the JSON-RPC frame ID.
+    let promptGeneration: Int?
     /// Answers the server already locked (`open_requests` replay carries them back).
     var lockedAnswers: [String: String] = [:]
     /// The question currently accepting free text (an open-ended question, or "Other" picked).
@@ -62,10 +64,21 @@ struct ClarifyRequest: Identifiable, Equatable {
     var drafts: [String: String] = [:]
     var selectedChoices: [String: [String]] = [:]
 
-    init(id: String, questions: [ClarifyQuestion]) {
+    init(id: String, questions: [ClarifyQuestion], promptGeneration: Int? = nil) {
+        self.promptGeneration = promptGeneration
         self.id = id
         self.questions = questions
         typingQID = questions.first(where: \.isOpenEnded)?.qid
+    }
+
+    init?(prompt: JSON, generation: Int?) {
+        let id = prompt["prompt_id"].string
+        let text = prompt["question"].string
+        guard !id.isEmpty, !text.isEmpty, let generation = prompt["execution_generation"].int ?? generation else { return nil }
+        let question = ClarifyQuestion(qid: id, question: text,
+                                       choices: prompt["choices"].array.map(\.string).filter { !$0.isEmpty },
+                                       multiSelect: prompt["multi_select"].bool)
+        self.init(id: id, questions: [question], promptGeneration: generation)
     }
 
     init?(_ frame: JSON) {
