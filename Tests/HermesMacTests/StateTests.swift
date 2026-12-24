@@ -881,6 +881,7 @@ import AppKit
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         defer { window.close() }
 
         let view = HStack(spacing: 0) {
