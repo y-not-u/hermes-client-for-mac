@@ -77,8 +77,15 @@ enum DeliveryStatus: Equatable {
 @MainActor @Observable final class Conversation {
     let key: ConversationKey
     var runtimeID: String?
+    private(set) var hasMessages = false
     private var storedMessages: [Message] = [] {
-        didSet { entriesRevision &+= 1 }
+        didSet {
+            entriesRevision &+= 1
+            let nonEmpty = !storedMessages.isEmpty
+            if hasMessages != nonEmpty {
+                hasMessages = nonEmpty
+            }
+        }
     }
     private var deliveryStatuses: [String: DeliveryStatus] = [:] {
         didSet { entriesRevision &+= 1 }

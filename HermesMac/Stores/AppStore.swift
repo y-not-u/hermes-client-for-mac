@@ -121,6 +121,9 @@ enum ConnectionStatus: Equatable {
     private var reconnectTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var titleRefreshTasks: [ConversationKey: Task<Void, Never>] = [:]
+    private var sessionChangeTask: Task<Void, Never>?
+    private var sessionChangeInFlight = false
+    private var sessionChangeFollowup = false
     private var listRevision: [String: UUID] = [:]
     private var sendingSessions: Set<ConversationKey> = []
     // A draft has no stored ID until creation returns. Navigation identifies each
@@ -456,6 +459,8 @@ enum ConnectionStatus: Equatable {
             models.reset(); modelSwitching = []; modelConfirmation = nil
             modelSettingsCatalog = nil; fallbackChain = []; modelSettingsError = nil; modelSettingsLoading = false; mainModelSaving = false; fallbackSaving = false
             sendingSessions = []; creatingSessions = [:]; routes = [:]; earlyFrames = [:]; buffered = []; flushTask?.cancel(); flushTask = nil
+            sessionChangeTask?.cancel(); sessionChangeTask = nil; sessionChangeInFlight = false; sessionChangeFollowup = false
+            titleRefreshTasks.values.forEach { $0.cancel() }; titleRefreshTasks = [:]
             if changed { conversationAccessOrder = []; conversations = [:]; sessions = [:]; profiles = []; sendingSessions = []; creatingSessions = [:]; selectedProfile = ""; selectedSession = nil; draft = ""; search = "" }
             address = next.service; local.address = address
             gatewayChangeEvents = false
@@ -545,6 +550,8 @@ enum ConnectionStatus: Equatable {
             guard let self, let client, self.generation == epoch else { return }
             // Flush received frames before declaring the stream uncertain.
             self.flushTask?.cancel(); self.flushTask = nil
+            self.sessionChangeTask?.cancel(); self.sessionChangeTask = nil; self.sessionChangeInFlight = false; self.sessionChangeFollowup = false
+            self.titleRefreshTasks.values.forEach { $0.cancel() }; self.titleRefreshTasks = [:]
             let frames = self.buffered; self.buffered = []; frames.forEach { self.route($0) }
             self.botScreen.disconnected()
             self.inbox.configure(service: self.service, profile: self.selectedProfile, client: nil, connected: false)
@@ -560,6 +567,7 @@ enum ConnectionStatus: Equatable {
         modelConfirmation = nil
         current?.commitPendingStream()
         navigation = UUID(); selectedProfile = profile; selectedSession = local.lastSession(for: profile, service: service); search = ""
+        sessionChangeTask?.cancel(); sessionChangeTask = nil; sessionChangeInFlight = false; sessionChangeFollowup = false
         draft = local.draft(for: LocalState.draftKey(profile: profile, session: selectedSession), service: service)
         local.update(service) { $0.selectedProfile = profile }
         if !preservingDestination, let pending = conversations.values.first(where: { $0.key.profile == profile && (!$0.approvals.isEmpty || !$0.clarifyRequests.isEmpty || !$0.secretRequests.isEmpty || !$0.sudoRequests.isEmpty) }) { selectedSession = pending.key.storedID; restoreDraft() }
@@ -652,6 +660,44 @@ enum ConnectionStatus: Equatable {
         return visiblePins + rows.filter { !pinnedIDs.contains($0.id) }
     }
 
+    private static func isPlaceholderTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            || trimmed == "未命名会话"
+            || trimmed == "Untitled Session"
+            || trimmed == "新会话"
+            || trimmed == "New Session"
+    }
+
+    private static func sessionSummaries(from rawRows: [JSON], preserving existing: [SessionSummary]) -> [SessionSummary] {
+        let existingByID = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return rawRows.filter { !$0["archived"].bool }.map { raw in
+            var summary = SessionSummary(raw)
+            if raw["title"].string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let local = existingByID[summary.id], !Self.isPlaceholderTitle(local.title) {
+                summary.title = local.title
+            }
+            return summary
+        }
+    }
+
+    private func updatePinnedSessions(profile: String, rawRows: [JSON], rows: [SessionSummary]) {
+        local.update(service) { state in
+            guard let pins = state.pinnedSessions?[profile] else { return }
+            let rawByID = Dictionary(rawRows.map { ($0["id"].string, $0) }, uniquingKeysWith: { first, _ in first })
+            let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            state.pinnedSessions?[profile] = pins.compactMap { pin in
+                if rawByID[pin.id]?["archived"].bool == true { return nil }
+                guard var fresh = rowsByID[pin.id] else { return pin }
+                if rawByID[pin.id]?["title"].string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true,
+                   !Self.isPlaceholderTitle(pin.title) {
+                    fresh.title = pin.title
+                }
+                return fresh
+            }
+        }
+    }
+
     func loadSessions(profile: String, query: String = "", more: Bool = false) async {
         guard let client, connected, !profile.isEmpty else { return }
         let epoch = generation; let revision = UUID(); listRevision[profile] = revision; listLoading = true
@@ -663,19 +709,14 @@ enum ConnectionStatus: Equatable {
             let result = try await client.rest(path, query: [URLQueryItem(name: "profile", value: profile), URLQueryItem(name: "limit", value: "40"), URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "order", value: "recent"), URLQueryItem(name: "q", value: query), URLQueryItem(name: "exclude_sources", value: "cron")])
             guard epoch == generation, listRevision[profile] == revision else { return }
             let rawRows = result[query.isEmpty ? "sessions" : "results"].array
-            let rows = rawRows.filter { !$0["archived"].bool }.map(SessionSummary.init)
-            if more { sessions[profile, default: []].append(contentsOf: rows.filter { row in !(sessions[profile] ?? []).contains(where: { $0.id == row.id }) }) }
+            let existing = sessions[profile] ?? []
+            let rows = Self.sessionSummaries(from: rawRows, preserving: existing)
+            if more { sessions[profile, default: []].append(contentsOf: rows.filter { row in !existing.contains(where: { $0.id == row.id }) }) }
             else {
-                let open = (sessions[profile] ?? []).filter { row in conversations.values.contains { $0.key.profile == profile && $0.key.storedID == row.id && ($0.generating || $0.messages.isEmpty) } && !rows.contains(where: { $0.id == row.id }) }
+                let open = existing.filter { row in conversations.values.contains { $0.key.profile == profile && $0.key.storedID == row.id && ($0.generating || $0.messages.isEmpty) } && !rows.contains(where: { $0.id == row.id }) }
                 sessions[profile] = query.isEmpty ? open + rows : rows
             }
-            local.update(service) { state in
-                guard let pins = state.pinnedSessions?[profile] else { return }
-                state.pinnedSessions?[profile] = pins.compactMap { pin in
-                    if rawRows.contains(where: { $0["id"].string == pin.id && $0["archived"].bool }) { return nil }
-                    return rows.first(where: { $0.id == pin.id }) ?? pin
-                }
-            }
+            updatePinnedSessions(profile: profile, rawRows: rawRows, rows: rows)
             listHasMore[profile] = rawRows.count == 40 && query.isEmpty
         } catch { guard epoch == generation else { return }; self.error = error.localizedDescription }
     }
@@ -732,9 +773,16 @@ enum ConnectionStatus: Equatable {
             historyError = L10n.tr("历史消息加载失败：\(error.localizedDescription)", "Failed to load message history: \(error.localizedDescription)")
         }
         do {
+            let wasGenerating = c.generating
             let snapshot = try await client.execute(.resumeSession(profile: c.key.profile, sessionID: c.key.storedID))
             guard epoch == generation else { return }
             c.snapshot(snapshot, history: history)
+            if !snapshot["title"].string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                applySessionTitle(snapshot["title"].string, for: c.key.storedID, profile: c.key.profile)
+            }
+            if wasGenerating && !c.generating {
+                refreshSessionTitle(for: c.key)
+            }
             if let historyError, c.error == nil { c.error = historyError }
             bind(c)
             for request in snapshot["open_requests"].array where !c.inboxResult && request["method"].string != "clarify" && request["method"].string != "secret" && request["method"].string != "sudo" {
@@ -835,7 +883,15 @@ enum ConnectionStatus: Equatable {
         }
         do {
             var c: Conversation
-            if let current { c = current }
+            let isInitialTurn = (current == nil) || (current?.messages.isEmpty == true)
+            if let current {
+                c = current
+                if isInitialTurn, !messageText.isEmpty,
+                   let index = sessions[profile]?.firstIndex(where: { $0.id == c.key.storedID }),
+                   Self.isPlaceholderTitle(sessions[profile]?[index].title ?? "") {
+                    sessions[profile]?[index].title = String(messageText.prefix(40))
+                }
+            }
             else {
                 let snapshot = try await client.execute(.createSession(profile: profile, source: client.createSource, closeOnDisconnect: client.createCloseOnDisconnect))
                 guard epoch == generation else { return }
@@ -929,7 +985,12 @@ enum ConnectionStatus: Equatable {
             let submissionID = client.usesDurableAdmission ? UUID().uuidString : nil
             do {
                 let result = try await client.execute(.submitPrompt(profile: profile, runtimeID: runtime, text: prompt, images: imageInputs, submissionID: submissionID))
-                if epoch == generation { c.noteExecutionGeneration(result["execution_generation"].int) }
+                if epoch == generation {
+                    c.noteExecutionGeneration(result["execution_generation"].int)
+                    if isInitialTurn {
+                        refreshSessionTitle(for: c.key, delays: [2, 5, 10, 15])
+                    }
+                }
             }
             catch { guard epoch == generation else { return }; c.uncertain = true; c.error = L10n.tr("发送结果未知：\(error.localizedDescription)。请重新查询状态，不会自动重发。", "Send outcome unknown: \(error.localizedDescription). Please check status; it will not resend automatically.") }
         } catch {
@@ -1285,6 +1346,7 @@ enum ConnectionStatus: Equatable {
                 try await client.mutateSession(row.id, profile: profile)
             }
             guard epoch == generation else { return }
+            titleRefreshTasks.removeValue(forKey: key)?.cancel()
             sessions[profile]?.removeAll { $0.id == row.id }
             conversations.removeValue(forKey: key)
             routes = routes.filter { $0.value != key }
@@ -1311,9 +1373,14 @@ enum ConnectionStatus: Equatable {
             inbox.setChangeEvents(gatewayChangeEvents)
             return
         }
+        if (frame["method"].string == "event" && params["type"].string == "session.title") || frame["method"].string == "session.title" {
+            handleSessionTitleEvent(params)
+            return
+        }
         if (frame["method"].string == "event" && params["type"].string == "sessions.changed") || frame["method"].string == "sessions.changed" {
             let profile = params["profile"].string.isEmpty ? params["payload"]["profile"].string : params["profile"].string
             inbox.sessionsChanged(profile: profile)
+            sessionsChanged(profile: profile)
             return
         }
         if id.isEmpty {
@@ -1393,7 +1460,7 @@ enum ConnectionStatus: Equatable {
         if type == "approval.request" {
             notifyPendingApprovals(in: conversation)
         }
-        if type == "message.complete", wasGenerating, conversation.error == nil {
+        if type == "message.complete" {
             refreshSessionTitle(for: conversation.key)
         }
         guard type == "message.complete", wasGenerating, conversation.error == nil, !active else { return }
@@ -1401,12 +1468,147 @@ enum ConnectionStatus: Equatable {
         onReplyCompleted(conversation.key, profile, payload["text"].string)
     }
 
-    private func refreshSessionTitle(for key: ConversationKey) {
+    private func handleSessionTitleEvent(_ params: JSON) {
+        let payload = params["payload"]
+        let rawTitle = payload["title"].string.isEmpty ? params["title"].string : payload["title"].string
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+
+        let envelopeID = params["session_id"].string
+        let payloadID = payload["session_id"].string.isEmpty ? payload["stored_session_id"].string : payload["session_id"].string
+        let explicitProfile = params["profile"].string.isEmpty ? payload["profile"].string : params["profile"].string
+
+        if !envelopeID.isEmpty, let routed = routes[envelopeID] {
+            let targetProfile = explicitProfile.isEmpty ? routed.profile : explicitProfile
+            let targetStoredID = payloadID.isEmpty ? routed.storedID : payloadID
+            applySessionTitle(title, for: targetStoredID, profile: targetProfile)
+            return
+        }
+
+        let storedID = payloadID.isEmpty ? envelopeID : payloadID
+        guard !storedID.isEmpty else { return }
+
+        if !explicitProfile.isEmpty {
+            applySessionTitle(title, for: storedID, profile: explicitProfile)
+            return
+        }
+
+        var matchingProfiles: Set<String> = []
+        for (profile, rows) in sessions where rows.contains(where: { $0.id == storedID }) {
+            matchingProfiles.insert(profile)
+        }
+        if let pinnedByProfile = local.state(service).pinnedSessions {
+            for (profile, rows) in pinnedByProfile where rows.contains(where: { $0.id == storedID }) {
+                matchingProfiles.insert(profile)
+            }
+        }
+        for key in conversations.keys where key.service == service && key.storedID == storedID {
+            matchingProfiles.insert(key.profile)
+        }
+        for profile in matchingProfiles {
+            applySessionTitle(title, for: storedID, profile: profile)
+        }
+    }
+
+    private func applySessionTitle(_ title: String, for storedID: String, profile: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let index = sessions[profile]?.firstIndex(where: { $0.id == storedID }),
+           sessions[profile]?[index].title != trimmed {
+            sessions[profile]?[index].title = trimmed
+        }
+        if let index = local.state(service).pinnedSessions?[profile]?.firstIndex(where: { $0.id == storedID }),
+           local.state(service).pinnedSessions?[profile]?[index].title != trimmed {
+            local.update(service) {
+                guard let idx = $0.pinnedSessions?[profile]?.firstIndex(where: { $0.id == storedID }),
+                      $0.pinnedSessions?[profile]?[idx].title != trimmed else { return }
+                $0.pinnedSessions?[profile]?[idx].title = trimmed
+            }
+        }
+    }
+
+    private func sessionsChanged(profile owner: String = "") {
+        guard connected, !selectedProfile.isEmpty, owner.isEmpty || owner == selectedProfile else { return }
+        if sessionChangeInFlight {
+            sessionChangeFollowup = true
+            return
+        }
+        guard sessionChangeTask == nil else { return }
+        let epoch = generation
+        let profile = selectedProfile
+        sessionChangeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
+            guard let self, !Task.isCancelled, self.generation == epoch, self.connected, self.selectedProfile == profile else { return }
+            self.sessionChangeTask = nil
+            await self.refreshSessionsSilently(profile: profile, epoch: epoch)
+        }
+    }
+
+    private func refreshSessionsSilently(profile: String, epoch: UUID) async {
+        guard let client, connected, generation == epoch, selectedProfile == profile else { return }
+        if sessionChangeInFlight {
+            sessionChangeFollowup = true
+            return
+        }
+        sessionChangeInFlight = true
+        defer { if generation == epoch { sessionChangeInFlight = false } }
+        repeat {
+            sessionChangeFollowup = false
+            guard searchTask == nil else { return }
+            let query = search
+            let startingRevision = listRevision[profile]
+            let path = query.isEmpty ? "/api/sessions" : "/api/sessions/search"
+            guard let result = try? await client.rest(path, query: [
+                URLQueryItem(name: "profile", value: profile),
+                URLQueryItem(name: "limit", value: "40"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "order", value: "recent"),
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "exclude_sources", value: "cron")
+            ]) else {
+                guard generation == epoch, connected, selectedProfile == profile, !Task.isCancelled else { return }
+                continue
+            }
+            guard !Task.isCancelled, generation == epoch, connected, selectedProfile == profile else { return }
+            guard search == query, listRevision[profile] == startingRevision else { continue }
+            let rawRows = result[query.isEmpty ? "sessions" : "results"].array
+            let existing = sessions[profile] ?? []
+            let rows = Self.sessionSummaries(from: rawRows, preserving: existing)
+            let merged: [SessionSummary]
+            if query.isEmpty {
+                let mutatingIDs = Set(sessionMutations.filter { $0.profile == profile && $0.service == service }.map(\.storedID))
+                let filteredRows = rows.filter { !mutatingIDs.contains($0.id) }
+                let open = existing.filter { row in
+                    !mutatingIDs.contains(row.id)
+                    && conversations.values.contains { $0.key.profile == profile && $0.key.storedID == row.id && ($0.generating || $0.messages.isEmpty) }
+                    && !filteredRows.contains(where: { $0.id == row.id })
+                }
+                let head = open + filteredRows
+                let headIDs = Set(head.map(\.id))
+                let archivedIDs = Set(rawRows.filter { $0["archived"].bool }.map { $0["id"].string })
+                let preservedTail = existing.count > 40
+                    ? Array(existing.dropFirst(40)).filter { !headIDs.contains($0.id) && !archivedIDs.contains($0.id) && !mutatingIDs.contains($0.id) }
+                    : []
+                merged = head + preservedTail
+                if preservedTail.isEmpty {
+                    listHasMore[profile] = rawRows.count == 40
+                }
+            } else {
+                merged = rows
+            }
+            if sessions[profile] != merged {
+                sessions[profile] = merged
+            }
+            updatePinnedSessions(profile: profile, rawRows: rawRows, rows: rows)
+        } while sessionChangeFollowup && generation == epoch && connected && selectedProfile == profile && !Task.isCancelled
+    }
+
+    private func refreshSessionTitle(for key: ConversationKey, delays: [Int] = [1, 4, 10, 15]) {
         titleRefreshTasks[key]?.cancel()
         let epoch = generation
         titleRefreshTasks[key] = Task { [weak self] in
-            // The service may generate the title asynchronously after the reply.
-            for delay in [1, 4, 10] {
+            // The service may generate the title asynchronously during or after the reply.
+            for delay in delays {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard let self, self.generation == epoch, self.connected, let client = self.client else { return }
                 guard let result = try? await client.rest("/api/sessions", query: [
@@ -1417,14 +1619,8 @@ enum ConnectionStatus: Equatable {
                     URLQueryItem(name: "exclude_sources", value: "cron")
                 ]), !Task.isCancelled, self.generation == epoch,
                       let row = result["sessions"].array.first(where: { $0["id"].string == key.storedID && !$0["archived"].bool }),
-                      !row["title"].string.isEmpty else { continue }
-                let title = row["title"].string
-                if let index = self.sessions[key.profile]?.firstIndex(where: { $0.id == key.storedID }) {
-                    self.sessions[key.profile]?[index].title = title
-                }
-                if let index = self.local.state(self.service).pinnedSessions?[key.profile]?.firstIndex(where: { $0.id == key.storedID }) {
-                    self.local.update(self.service) { $0.pinnedSessions?[key.profile]?[index].title = title }
-                }
+                      !row["title"].string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                self.applySessionTitle(row["title"].string, for: key.storedID, profile: key.profile)
             }
             self?.titleRefreshTasks[key] = nil
         }

@@ -995,5 +995,107 @@ import AppKit
         XCTAssertEqual(legacy.kind, .command)
         XCTAssertEqual(legacy.commandText, "rm -rf /tmp/foo")
     }
+
+    func testCodeMetricsCacheNoWrapFastPathAndMultiWidthCaching() {
+        CodeMetricsCache.clearSharedCache()
+        let samples = [
+            "",
+            "let x = 1",
+            "a\nb\nc",
+            "a\nb\n",
+            "a\r\nb\r\n",
+            "\tlet item = \"中文\" // 注释",
+            "第一行中文\n第二行\u{2028}第三行"
+        ]
+        let availableWidth: CGFloat = 520
+        let innerWidth = availableWidth - CodeContentView.inset * 2
+
+        for fontSize: CGFloat in [11.5, 12.5, 18.0] {
+            let attributes = CodeContentView.textAttributes(fontSize: fontSize, wrapLines: true)
+            for sample in samples {
+                CodeMetricsCache.clearSharedCache()
+                let fastHeight = CodeContentView.wrappedViewportHeight(
+                    for: sample,
+                    fontSize: fontSize,
+                    width: availableWidth
+                )
+                let exactHeight = min(
+                    CodeContentView.maximumHeight,
+                    CodeWrapMeasurer.shared.measureHeight(
+                        for: sample,
+                        fontSize: fontSize,
+                        innerWidth: innerWidth,
+                        attributes: attributes
+                    )
+                )
+                XCTAssertEqual(fastHeight, exactHeight, accuracy: 1.0,
+                               "Fast path height mismatch for \(sample.debugDescription) at \(fontSize)pt")
+                XCTAssertTrue(CodeMetricsCache.hasSharedCacheEntry(for: sample))
+            }
+        }
+
+        // Multi-width caching retains multiple proposals without thrashing.
+        CodeMetricsCache.clearSharedCache()
+        let snippet = String(repeating: "let value = compute(index: 1); ", count: 6)
+        let widths: [CGFloat] = [240, 320, 480, 640]
+        let heights = widths.map { CodeContentView.wrappedViewportHeight(for: snippet, fontSize: 12.5, width: $0) }
+        XCTAssertTrue(CodeMetricsCache.hasSharedCacheEntry(for: snippet))
+        for (width, expected) in zip(widths, heights) {
+            XCTAssertEqual(
+                CodeMetricsCache.wrappedMetrics(for: snippet, fontSize: 12.5, quantizedWidth: (width * 2).rounded() / 2)?.viewportHeight,
+                expected
+            )
+        }
+
+        // Oversized blocks skip process-wide shared cache retention.
+        let oversized = String(repeating: "x", count: CodeMetricsCache.maxCachedUTF8Bytes + 128)
+        _ = CodeContentView.wrappedViewportHeight(for: oversized, fontSize: 12.5, width: 400)
+        XCTAssertFalse(CodeMetricsCache.hasSharedCacheEntry(for: oversized))
+    }
+
+    func testCodeScrollViewShouldForwardScrollWheelMatrix() {
+        typealias Scroll = CodeContentView.CodeScrollView
+
+        // Neither axis scrollable -> always forward.
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 0, deltaY: 10, hasHorizontalScroller: false, hasVerticalScroller: false))
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 10, deltaY: 0, hasHorizontalScroller: false, hasVerticalScroller: false))
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 0, deltaY: 0, hasHorizontalScroller: false, hasVerticalScroller: false))
+
+        // Vertical-only scrollable -> consume vertical, forward horizontal.
+        XCTAssertFalse(Scroll.shouldForwardScrollWheel(deltaX: 1, deltaY: 5, hasHorizontalScroller: false, hasVerticalScroller: true))
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 8, deltaY: 2, hasHorizontalScroller: false, hasVerticalScroller: true))
+        XCTAssertFalse(Scroll.shouldForwardScrollWheel(deltaX: 4, deltaY: 4, hasHorizontalScroller: false, hasVerticalScroller: true))
+
+        // Horizontal-only scrollable -> forward vertical, consume horizontal.
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 1, deltaY: 5, hasHorizontalScroller: true, hasVerticalScroller: false))
+        XCTAssertFalse(Scroll.shouldForwardScrollWheel(deltaX: 8, deltaY: 2, hasHorizontalScroller: true, hasVerticalScroller: false))
+        XCTAssertTrue(Scroll.shouldForwardScrollWheel(deltaX: 4, deltaY: 4, hasHorizontalScroller: true, hasVerticalScroller: false))
+
+        // Both axes scrollable -> consume both.
+        XCTAssertFalse(Scroll.shouldForwardScrollWheel(deltaX: 1, deltaY: 5, hasHorizontalScroller: true, hasVerticalScroller: true))
+        XCTAssertFalse(Scroll.shouldForwardScrollWheel(deltaX: 8, deltaY: 2, hasHorizontalScroller: true, hasVerticalScroller: true))
+    }
+
+    func testConversationHasMessagesTransitions() {
+        let conversation = Conversation(key: ConversationKey(service: "fixture", profile: "a", storedID: "has-msg"))
+        XCTAssertFalse(conversation.hasMessages)
+
+        conversation.begin("hello")
+        XCTAssertTrue(conversation.hasMessages)
+
+        conversation.appendStream("world")
+        XCTAssertTrue(conversation.hasMessages)
+
+        conversation.messages = []
+        XCTAssertFalse(conversation.hasMessages)
+
+        conversation.snapshot(.object(["session_id": .string("s1")]), history: [
+            Message(id: "m1", role: "user", text: "q")
+        ])
+        XCTAssertTrue(conversation.hasMessages)
+
+        conversation.snapshot(.object(["session_id": .string("s1")]), history: [])
+        XCTAssertFalse(conversation.hasMessages)
+    }
 }
 

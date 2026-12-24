@@ -47,7 +47,7 @@ struct ChatView: View {
     @State private var showingIconPicker = false
 
     private static func shouldDisplayConversation(_ conversation: Conversation) -> Bool {
-        !conversation.messages.isEmpty
+        conversation.hasMessages
             || conversation.toolCount > 0
             || conversation.generating
             || conversation.loading
@@ -59,7 +59,8 @@ struct ChatView: View {
     private var currentSessionTitle: String {
         if store.destination == .inbox { return store.selectedInboxItem?.jobName ?? L10n.tr("任务结果", "Task Result") }
         if let selected = store.selectedSession,
-           let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected }) {
+           let match = store.sessions[store.selectedProfile]?.first(where: { $0.id == selected })
+               ?? store.displayedSessions(profile: store.selectedProfile).first(where: { $0.id == selected }) {
             return match.title
         }
         return store.selectedProfile.isEmpty ? "Hermes" : L10n.tr("新会话", "New Session")
@@ -947,7 +948,7 @@ private struct UserMessageBubbleContent: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !text.isEmpty { MarkdownView(text: text) }
+            if !text.isEmpty { MarkdownView(text: text).equatable() }
             ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
                 SentAttachmentView(attachment: attachment)
                     .equatable()
@@ -1001,6 +1002,7 @@ private struct AssistantMessageContent: View, Equatable {
                     MarkdownView(text: text, media: MediaPresentation(
                         conversation: conversation, messageID: messageID, store: store, preview: previewImage
                     ))
+                    .equatable()
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(
