@@ -36,10 +36,10 @@ final class TranscriptScrollView: OverlayScrollView {
         hasVerticalScroller = true
         hasHorizontalScroller = false
         autohidesScrollers = true
-        drawsBackground = true
-        backgroundColor = .windowBackgroundColor
-        contentView.drawsBackground = true
-        contentView.backgroundColor = .windowBackgroundColor
+        drawsBackground = false
+        backgroundColor = .clear
+        contentView.drawsBackground = false
+        contentView.backgroundColor = .clear
     }
 
     required init?(coder: NSCoder) {
@@ -121,11 +121,7 @@ struct VirtualizedTranscriptView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TranscriptScrollView {
         let scroll = TranscriptScrollView()
-        scroll.wantsLayer = true
-        scroll.contentView.wantsLayer = true
         let document = TranscriptDocumentView(frame: .zero)
-        document.wantsLayer = true
-        document.layerContentsRedrawPolicy = .never
         scroll.documentView = document
         context.coordinator.attach(scrollView: scroll, documentView: document)
         context.coordinator.apply(

@@ -40,7 +40,7 @@ final class InlineCodeDisplayView: NSView, TranscriptSelectableView, NSUserInter
     }
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { true }
 
     var selectableNSView: NSView { self }
@@ -214,8 +214,10 @@ final class InlineCodeDisplayView: NSView, TranscriptSelectableView, NSUserInter
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let fillRect = bounds.intersection(dirtyRect)
+        guard !fillRect.isEmpty else { return }
         NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.13, alpha: 1).setFill()
-        dirtyRect.fill()
+        fillRect.fill()
 
         guard attributed.length > 0 else { return }
         let inset = CodeContentView.inset
