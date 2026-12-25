@@ -392,6 +392,10 @@ private struct ConversationPaneView: View, Equatable {
     @State private var pendingInitialScroll: ConversationKey?
     @State private var isAtBottom = true
     @State private var isBottomButtonHovered = false
+    @State private var scrollToBottomToken = 0
+    @State private var animatedScrollToBottomToken = 0
+    @AppStorage(ChatTypography.key) private var fontSize = ChatTypography.defaultSize
+    @AppStorage(CodeBlockDisplay.wrapKey) private var wrapLines = CodeBlockDisplay.defaultWrap
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.conversation === rhs.conversation
@@ -438,6 +442,313 @@ private struct ConversationPaneView: View, Equatable {
             index += 1
         }
         return rows
+    }
+
+    private func estimatedMessageHeight(for row: TranscriptRow) -> CGFloat {
+        var height: CGFloat = 58
+        if !row.tools.isEmpty {
+            height += 48
+        }
+        let text = row.message.text
+        guard !text.isEmpty else { return height }
+        let segments = MarkdownSegmentCache().segments(for: text, renderMedia: row.message.role == "assistant")
+        let bodyLineHeight = ChatTypography.scaled(13.5, for: fontSize) * 1.45
+        for segment in segments {
+            switch segment {
+            case .code(let code, _):
+                height += 44 + CodeContentView.viewportHeight(for: code, fontSize: ChatTypography.scaled(12.5, for: fontSize))
+            case .text(let chunk):
+                let summary = CodeMetricsCache.summary(for: chunk)
+                height += max(bodyLineHeight, CGFloat(summary.lineCount) * (bodyLineHeight + 4))
+            case .image:
+                height += 220
+            case .file:
+                height += 64
+            }
+        }
+        return max(64, ceil(height))
+    }
+
+    private func buildTranscriptSpecs(for c: Conversation) -> [TranscriptRowSpec] {
+        var specs: [TranscriptRowSpec] = []
+        let rows = transcriptRows()
+        specs.reserveCapacity(rows.count + 4)
+
+        if c.hasOlder {
+            let isLoading = c.loading
+            var hasher = Hasher()
+            hasher.combine("loadOlder")
+            hasher.combine(isLoading)
+            hasher.combine(language)
+            specs.append(TranscriptRowSpec(
+                id: "__load_older__",
+                contentHash: hasher.finalize(),
+                estimatedHeight: 40,
+                makeView: { [store] in
+                    AnyView(
+                        HStack {
+                            Spacer()
+                            Button(L10n.tr("加载更早消息", "Load Earlier Messages")) {
+                                Task { await store.loadOlder(c) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isLoading)
+                            Spacer()
+                        }
+                        .padding(.top, 8)
+                    )
+                }
+            ))
+        }
+
+        let lastRowID = rows.last?.id
+        for row in rows {
+            let isRunning = c.generating && row.id == lastRowID
+            var hasher = Hasher()
+            hasher.combine(row.id)
+            hasher.combine(row.message.role)
+            hasher.combine(row.message.text)
+            hasher.combine(row.message.deliveryStatus)
+            hasher.combine(row.tools.count)
+            for tool in row.tools {
+                hasher.combine(tool.id)
+                hasher.combine(tool.name)
+                hasher.combine(tool.details)
+                hasher.combine(tool.complete)
+            }
+            hasher.combine(isRunning)
+            hasher.combine(profileName)
+            hasher.combine(profileTitle)
+            hasher.combine(profileEmoji)
+            hasher.combine(language)
+            hasher.combine(fontSize)
+            hasher.combine(wrapLines)
+
+            let currentProfileName = profileName
+            let currentProfileTitle = profileTitle
+            let currentProfileEmoji = profileEmoji
+            let currentLanguage = language
+            let currentFontSize = fontSize
+            let currentWrapLines = wrapLines
+            let key = c.key
+            let previewBinding = $imagePreview
+            let wrapBinding = $wrapLines
+            if row.message.role == "tool" {
+                specs.append(TranscriptRowSpec(
+                    id: "msg-\(row.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: estimatedMessageHeight(for: row),
+                    makeView: { [store] in
+                        AnyView(
+                            MessageRowView(
+                                message: row.message,
+                                profileName: currentProfileName,
+                                profileTitle: currentProfileTitle,
+                                profileEmoji: currentProfileEmoji,
+                                tools: row.tools,
+                                isRunning: isRunning,
+                                conversation: key,
+                                store: store,
+                                previewImage: { file, filename in previewBinding.wrappedValue = ImagePreview(file: file, filename: filename) },
+                                language: currentLanguage
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        )
+                    }
+                ))
+            } else {
+                let nativeConfig = AppKitMessageRowView.Configuration(
+                    message: row.message,
+                    profileName: currentProfileName,
+                    profileTitle: currentProfileTitle,
+                    profileEmoji: currentProfileEmoji,
+                    tools: row.tools,
+                    isRunning: isRunning,
+                    conversation: key,
+                    store: store,
+                    previewImage: { file, filename in previewBinding.wrappedValue = ImagePreview(file: file, filename: filename) },
+                    fontSize: currentFontSize,
+                    wrapLines: currentWrapLines,
+                    onToggleWrap: { wrapBinding.wrappedValue.toggle() },
+                    language: currentLanguage
+                )
+                specs.append(TranscriptRowSpec(
+                    id: "msg-\(row.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: estimatedMessageHeight(for: row),
+                    nativeMessage: nativeConfig
+                ))
+            }
+        }
+
+        if store.destination == .chat {
+            for approval in c.approvals {
+                var hasher = Hasher()
+                hasher.combine("approval")
+                hasher.combine(approval.id)
+                hasher.combine(c.submittingApprovals.contains(approval.id))
+                hasher.combine(c.approvalErrors[approval.id])
+                hasher.combine(store.connected)
+                hasher.combine(c.uncertain)
+                hasher.combine(language)
+                specs.append(TranscriptRowSpec(
+                    id: "approval-\(approval.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: 160,
+                    makeView: { [store] in
+                        AnyView(ApprovalCard(approval: approval, conversation: c, store: store))
+                    }
+                ))
+            }
+
+            for request in c.clarifyRequests {
+                var hasher = Hasher()
+                hasher.combine("clarify")
+                hasher.combine(request.id)
+                hasher.combine(request.questions.count)
+                hasher.combine(request.typingQID)
+                hasher.combine(request.lockedAnswers)
+                hasher.combine(request.drafts)
+                hasher.combine(request.selectedChoices)
+                hasher.combine(c.submittingClarify.contains(request.id))
+                hasher.combine(c.clarifyErrors[request.id])
+                hasher.combine(store.connected)
+                hasher.combine(c.uncertain)
+                hasher.combine(language)
+                specs.append(TranscriptRowSpec(
+                    id: "clarify-\(request.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: 180,
+                    makeView: { [store] in
+                        AnyView(ClarifyCard(request: request, conversation: c, store: store))
+                    }
+                ))
+            }
+
+            for request in c.secretRequests {
+                var hasher = Hasher()
+                hasher.combine("secret")
+                hasher.combine(request.id)
+                hasher.combine(c.submittingSecrets.contains(request.id))
+                hasher.combine(c.secretErrors[request.id])
+                hasher.combine(store.connected)
+                hasher.combine(c.uncertain)
+                hasher.combine(language)
+                specs.append(TranscriptRowSpec(
+                    id: "secret-\(request.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: 150,
+                    makeView: { [store] in
+                        AnyView(SecretCard(request: request, conversation: c, store: store))
+                    }
+                ))
+            }
+
+            for request in c.sudoRequests {
+                var hasher = Hasher()
+                hasher.combine("sudo")
+                hasher.combine(request.id)
+                hasher.combine(c.submittingSudo.contains(request.id))
+                hasher.combine(c.sudoErrors[request.id])
+                hasher.combine(store.connected)
+                hasher.combine(c.uncertain)
+                hasher.combine(language)
+                specs.append(TranscriptRowSpec(
+                    id: "sudo-\(request.id)",
+                    contentHash: hasher.finalize(),
+                    estimatedHeight: 150,
+                    makeView: { [store] in
+                        AnyView(SudoCard(request: request, conversation: c, store: store))
+                    }
+                ))
+            }
+        }
+
+        if let error = c.error, !c.uncertain {
+            var hasher = Hasher()
+            hasher.combine("error")
+            hasher.combine(error)
+            specs.append(TranscriptRowSpec(
+                id: "__error_banner__",
+                contentHash: hasher.finalize(),
+                estimatedHeight: 48,
+                makeView: {
+                    AnyView(
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(.orange)
+                            Text(error)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    )
+                }
+            ))
+        }
+
+        if c.generating, rows.last?.message.role != "assistant" {
+            var hasher = Hasher()
+            hasher.combine("generating")
+            hasher.combine(profileName)
+            hasher.combine(profileTitle)
+            hasher.combine(profileEmoji)
+            hasher.combine(language)
+            let currentProfileName = profileName
+            let currentProfileTitle = profileTitle
+            let currentProfileEmoji = profileEmoji
+            specs.append(TranscriptRowSpec(
+                id: "__generating_placeholder__",
+                contentHash: hasher.finalize(),
+                estimatedHeight: 68,
+                makeView: {
+                    AnyView(
+                        HStack(alignment: .top, spacing: 10) {
+                            ProfileAvatar(
+                                name: currentProfileName,
+                                displayName: currentProfileTitle,
+                                emoji: currentProfileEmoji,
+                                size: 28,
+                                cornerRadius: 8
+                            )
+                            .padding(.top, 2)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Text(currentProfileTitle)
+                                        .font(.system(size: 13, weight: .semibold))
+
+                                    Text(L10n.tr("AI 助手", "AI Assistant"))
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.secondary.opacity(0.08), in: Capsule())
+                                }
+
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text(L10n.tr("正在生成回复…", "Generating reply…"))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.secondary.opacity(0.06), in: Capsule())
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    )
+                }
+            ))
+        }
+
+        return specs
     }
 
     var body: some View {
@@ -512,212 +823,97 @@ private struct ConversationPaneView: View, Equatable {
                 .padding(.top, 10)
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // Rows change height when media loads. A lazy stack combined
-                    // with bottom anchoring can repeatedly revise its estimated
-                    // heights on macOS 15 and starve the main actor (including
-                    // the image-loading tasks). History is paged, so measure the
-                    // loaded rows directly instead.
-                    VStack(alignment: .leading, spacing: 20) {
-                        if c.hasOlder {
-                            HStack {
-                                Spacer()
-                                Button(L10n.tr("加载更早消息", "Load Earlier Messages")) {
-                                    Task { await store.loadOlder(c) }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(c.loading)
-                                Spacer()
-                            }
-                            .padding(.top, 8)
-                        }
-
-                        let rows = transcriptRows()
-                        ForEach(rows) { row in
-                            MessageRowView(
-                                message: row.message,
-                                profileName: profileName,
-                                profileTitle: profileTitle,
-                                profileEmoji: profileEmoji,
-                                tools: row.tools,
-                                isRunning: c.generating && row.id == rows.last?.id,
-                                conversation: c.key,
-                                store: store,
-                                previewImage: { file, filename in imagePreview = ImagePreview(file: file, filename: filename) }
-                            )
-                            .equatable()
-                        }
-
-                        ForEach(store.destination == .chat ? c.approvals : []) { approval in
-                            ApprovalCard(approval: approval, conversation: c, store: store)
-                        }
-
-                        ForEach(store.destination == .chat ? c.clarifyRequests : []) { request in
-                            ClarifyCard(request: request, conversation: c, store: store)
-                        }
-
-                        ForEach(store.destination == .chat ? c.secretRequests : []) { request in
-                            SecretCard(request: request, conversation: c, store: store)
-                        }
-
-                        ForEach(store.destination == .chat ? c.sudoRequests : []) { request in
-                            SudoCard(request: request, conversation: c, store: store)
-                        }
-
-                        if let error = c.error, !c.uncertain {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .foregroundStyle(.orange)
-                                Text(error)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.orange)
-                                    .textSelection(.enabled)
-                            }
-                            .padding(10)
-                            .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-
-                        if c.generating, rows.last?.message.role != "assistant" {
-                            HStack(alignment: .top, spacing: 10) {
-                                ProfileAvatar(
-                                    name: profileName,
-                                    displayName: profileTitle,
-                                    emoji: profileEmoji,
-                                    size: 28,
-                                    cornerRadius: 8
-                                )
-                                .padding(.top, 2)
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 8) {
-                                        Text(profileTitle)
-                                            .font(.system(size: 13, weight: .semibold))
-
-                                        Text(L10n.tr("AI 助手", "AI Assistant"))
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Color.secondary.opacity(0.08), in: Capsule())
-                                    }
-
-                                    HStack(spacing: 6) {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                        Text(L10n.tr("正在生成回复…", "Generating reply…"))
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.secondary.opacity(0.06), in: Capsule())
-                                }
-                            }
-                        }
-
-                        Color.clear.frame(height: 21)
-                            .id("bottom")
-                            .conversationBottomAnchor()
+            VirtualizedTranscriptView(
+                items: buildTranscriptSpecs(for: c),
+                conversationKey: c.key,
+                scrollToBottomToken: scrollToBottomToken,
+                animatedScrollToBottomToken: animatedScrollToBottomToken,
+                isAtBottom: $isAtBottom
+            )
+            .overlay(alignment: .top) {
+                if c.loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !isAtBottom {
+                    Button {
+                        animatedScrollToBottomToken &+= 1
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 32, height: 32)
+                            .background(Color(nsColor: .windowBackgroundColor).opacity(0.94), in: Circle())
+                            .overlay(Circle().strokeBorder(Color.secondary.opacity(0.25)))
+                            .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 20)
-                    .frame(maxWidth: 860)
-                    .frame(maxWidth: .infinity)
-                }
-                .conversationBottomObserver(isAtBottom: $isAtBottom)
-                .defaultScrollAnchor(.bottom)
-                .cleanScrollBars()
-                .overlay(alignment: .top) {
-                    if c.loading {
-                        ProgressView()
-                            .controlSize(.small)
-                            .padding(8)
-                            .background(.regularMaterial, in: Capsule())
-                            .padding(.top, 8)
-                            .allowsHitTesting(false)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L10n.tr("滚动到底部", "Scroll to bottom"))
+                    .help(L10n.tr("滚动到底部", "Scroll to bottom"))
+                    .onHover { hovered in
+                        guard hovered != isBottomButtonHovered else { return }
+                        isBottomButtonHovered = hovered
+                        if hovered { NSCursor.pointingHand.push() }
+                        else { NSCursor.pop() }
                     }
-                }
-                .overlay(alignment: .bottom) {
-                    if !isAtBottom {
-                        Button {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo("bottom", anchor: .bottom)
-                            }
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 32, height: 32)
-                                .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(Color.secondary.opacity(0.2)))
-                                .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(L10n.tr("滚动到底部", "Scroll to bottom"))
-                        .help(L10n.tr("滚动到底部", "Scroll to bottom"))
-                        .onHover { hovered in
-                            guard hovered != isBottomButtonHovered else { return }
-                            isBottomButtonHovered = hovered
-                            if hovered { NSCursor.pointingHand.push() }
-                            else { NSCursor.pop() }
-                        }
-                        .onDisappear {
-                            clearBottomButtonHover()
-                        }
-                        .padding(16)
+                    .onDisappear {
+                        clearBottomButtonHover()
                     }
+                    .padding(16)
                 }
-                .onChange(of: c.key, initial: true) { _, key in
-                    isAtBottom = true
-                    pendingInitialScroll = c.loading ? key : nil
-                    proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onChange(of: c.key, initial: true) { _, key in
+                isAtBottom = true
+                pendingInitialScroll = c.loading ? key : nil
+                scrollToBottomToken &+= 1
+            }
+            .onChange(of: c.loading) { _, loading in
+                // Only finish the opening scroll; paging older history must
+                // leave the reader at their current position.
+                if !loading && pendingInitialScroll == c.key {
+                    pendingInitialScroll = nil
+                    scrollToBottomToken &+= 1
                 }
-                .onChange(of: c.loading) { _, loading in
-                    // Only finish the opening scroll; paging older history must
-                    // leave the reader at their current position.
-                    if !loading && pendingInitialScroll == c.key {
-                        pendingInitialScroll = nil
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
+            }
+            .onChange(of: c.lastSubmittedMessageID) { _, _ in
+                // Sending resumes following the conversation even when
+                // the reader has scrolled up into earlier messages.
+                isAtBottom = true
+                scrollToBottomToken &+= 1
+            }
+            .onChange(of: c.messages.count) { _, _ in
+                if isAtBottom && c.generating && !c.loading && imagePreview == nil {
+                    scrollToBottomToken &+= 1
                 }
-                .onChange(of: c.lastSubmittedMessageID) { _, _ in
-                    // Sending resumes following the conversation even when
-                    // the reader has scrolled up into earlier messages.
-                    isAtBottom = true
-                    proxy.scrollTo("bottom", anchor: .bottom)
+            }
+            .onChange(of: c.toolCount) { _, _ in
+                if isAtBottom && !c.loading && imagePreview == nil {
+                    animatedScrollToBottomToken &+= 1
                 }
-                .onChange(of: c.messages.count) { _, _ in
-                    if isAtBottom && c.generating && !c.loading && imagePreview == nil {
-                        proxy.scrollTo("bottom", anchor: .bottom)
-                    }
-                }
-                .onChange(of: c.toolCount) { _, _ in
-                    if isAtBottom && !c.loading && imagePreview == nil {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("bottom", anchor: .bottom)
-                        }
-                    }
-                }
-                .onChange(of: c.messages.last?.text) { _, _ in
-                    if isAtBottom && c.generating && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: c.generating) { _, running in
-                    if isAtBottom && !running && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: c.approvals.count) { _, _ in
-                    if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: c.clarifyRequests.count) { _, _ in
-                    if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: c.secretRequests.count) { _, _ in
-                    if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
-                .onChange(of: c.sudoRequests.count) { _, _ in
-                    if isAtBottom && !c.loading && imagePreview == nil { proxy.scrollTo("bottom", anchor: .bottom) }
-                }
+            }
+            .onChange(of: c.messages.last?.text) { _, _ in
+                if isAtBottom && c.generating && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
+            }
+            .onChange(of: c.generating) { _, running in
+                if isAtBottom && !running && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
+            }
+            .onChange(of: c.approvals.count) { _, _ in
+                if isAtBottom && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
+            }
+            .onChange(of: c.clarifyRequests.count) { _, _ in
+                if isAtBottom && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
+            }
+            .onChange(of: c.secretRequests.count) { _, _ in
+                if isAtBottom && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
+            }
+            .onChange(of: c.sudoRequests.count) { _, _ in
+                if isAtBottom && !c.loading && imagePreview == nil { scrollToBottomToken &+= 1 }
             }
         }
         .onDisappear {

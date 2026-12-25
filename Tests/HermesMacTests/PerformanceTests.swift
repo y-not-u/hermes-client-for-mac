@@ -654,4 +654,195 @@ import AppKit
             ($0.documentView as? NSTextView)?.string == topBlockSnippet
         }, "First responder code block must not be evicted")
     }
+
+    func testRichMarkdownTranscriptScrollBenchmark() async throws {
+        _ = NSApplication.shared
+        let name = "HermesRichScrollBench-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+
+        let store = AppStore(local: LocalState(defaults: defaults))
+        store.selectedProfile = "fixture"
+        store.selectedSession = "rich-scroll"
+        let key = try XCTUnwrap(store.currentKey)
+        let conversation = Conversation(key: key)
+        conversation.runtimeID = "runtime-rich-scroll"
+
+        var messages: [Message] = []
+        messages.reserveCapacity(60)
+        for turn in 0..<30 {
+            messages.append(Message(
+                id: "rich-u-\(turn)",
+                role: "user",
+                text: "第 \(turn) 轮问题：请分析 **滚动性能** 与 `MarkdownRichTextView` 的排版表现。"
+            ))
+            messages.append(Message(
+                id: "rich-a-\(turn)",
+                role: "assistant",
+                text: """
+                ### 第 \(turn) 轮分析报告
+                这一段包含**加粗强调**、`内联代码`、以及 [参考文档](https://example.com/doc/\(turn))。
+
+                - 第一条要点：使用虚拟化容器只挂载视口附近的消息行。
+                - 第二条要点：合并连续 Markdown 文本行为单个可自由选择的视图。
+                - 第三条要点：非滚动代码块使用 CoreText 缓存绘制。
+
+                > 引用说明：长对话滚动时应保持低帧耗时与稳定内存占用。
+
+                ```swift
+                struct Metric_\(turn) {
+                    let frameBudgetMs = 8.3
+                    let turnIndex = \(turn)
+                }
+                ```
+                """
+            ))
+        }
+        conversation.messages = messages
+        store.conversations[key] = conversation
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func flushUI() async {
+            for _ in 0..<4 {
+                await Task.yield()
+                drainMainRunLoop()
+                window.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        let mountStart = CFAbsoluteTimeGetCurrent()
+        window.contentView = NSHostingView(rootView: ChatView(store: store).defaultAppStorage(defaults))
+        await flushUI()
+        let mountMs = (CFAbsoluteTimeGetCurrent() - mountStart) * 1000.0
+
+        let rootView = try XCTUnwrap(window.contentView)
+        let transcriptScroll = try XCTUnwrap(
+            scrollViews(in: rootView)
+                .filter { !($0.documentView is NSTextView) }
+                .max { $0.bounds.height < $1.bounds.height }
+        )
+        let document = try XCTUnwrap(transcriptScroll.documentView)
+        let maxOffsetY = max(0, document.bounds.height - transcriptScroll.contentSize.height)
+        XCTAssertGreaterThan(maxOffsetY, 3000)
+
+        // Measure 40 smooth scroll steps (bottom -> top -> bottom) measuring direct scroll + layout CPU time.
+        let steps = 20
+        let cpuStart = CFAbsoluteTimeGetCurrent()
+        for step in 0...steps {
+            let fraction = 1.0 - (Double(step) / Double(steps))
+            transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY * fraction))
+            transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        for step in 1...steps {
+            let fraction = Double(step) / Double(steps)
+            transcriptScroll.contentView.scroll(to: NSPoint(x: 0, y: maxOffsetY * fraction))
+            transcriptScroll.reflectScrolledClipView(transcriptScroll.contentView)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        let scrollCPUMs = (CFAbsoluteTimeGetCurrent() - cpuStart) * 1000.0
+        let avgStepMs = scrollCPUMs / Double(steps * 2 + 1)
+
+        print(String(
+            format: "RICH_SCROLL_BENCHMARK messages=%d mountMs=%.2f scrollCPU41StepsMs=%.2f avgStepMs=%.2f",
+            messages.count, mountMs, scrollCPUMs, avgStepMs
+        ))
+        XCTAssertLessThan(avgStepMs, 16.0, "Smooth scroll step CPU time in Debug build must stay within 60Hz frame budget")
+    }
+
+    func testFreeMouseCrossBlockTextSelectionAndCopy() async throws {
+        _ = NSApplication.shared
+        let name = "HermesSelectionTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(true, forKey: CodeBlockDisplay.wrapKey)
+
+        let store = AppStore(local: LocalState(defaults: defaults))
+        store.selectedProfile = "fixture"
+        store.selectedSession = "selection"
+        let key = try XCTUnwrap(store.currentKey)
+        let conversation = Conversation(key: key)
+        conversation.messages = [
+            Message(id: "sel-user", role: "user", text: "USER_PROMPT_ALPHA"),
+            Message(
+                id: "sel-assistant",
+                role: "assistant",
+                text: """
+                ### HEADING_BETA
+                - BULLET_GAMMA
+                > QUOTE_DELTA
+
+                ```swift
+                let codeToken = "CODE_EPSILON"
+                ```
+
+                | COL_A | COL_B |
+                |---|---|
+                | CELL_ZETA | CELL_ETA |
+
+                TRAILING_PARAGRAPH_THETA
+                """
+            )
+        ]
+        store.conversations[key] = conversation
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 800),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChatView(store: store).defaultAppStorage(defaults))
+        window.orderBack(nil)
+        defer { window.close() }
+        await settle(window)
+
+        let root = try XCTUnwrap(window.contentView)
+        let transcriptScroll = try XCTUnwrap(
+            scrollViews(in: root)
+                .filter { !($0.documentView is NSTextView) }
+                .max { $0.bounds.height < $1.bounds.height }
+        )
+        let document = try XCTUnwrap(transcriptScroll.documentView)
+        let coordinator = TranscriptSelectionCoordinator.coordinator(for: transcriptScroll)
+
+        // Verify all blocks (user prose, heading+bullet+quote unified rich text, code block, table cells, trailing text)
+        // are registered and ordered in the selection coordinator.
+        let ordered = coordinator.orderedVisibleParticipants(in: document)
+        XCTAssertGreaterThanOrEqual(ordered.count, 5, "Expected user text, markdown prose, code block, table cells, and trailing prose")
+
+        // 1. Unified MarkdownRichTextNSView must hold heading + bullet + quote in ONE contiguous selectable view.
+        let unifiedProse = ordered.first {
+            let full = $0.view.selectableSubstring(for: NSRange(location: 0, length: $0.view.selectableTextLength))
+            return full.contains("HEADING_BETA") && full.contains("BULLET_GAMMA") && full.contains("QUOTE_DELTA")
+        }
+        XCTAssertNotNil(unifiedProse, "Heading, bullet list, and blockquote must be selectable together in one view")
+
+        // 2. Simulate a vertical drag from the top of the transcript down to the bottom across ALL blocks and messages.
+        let startPoint = NSPoint(x: 10, y: 0)
+        let endPoint = NSPoint(x: document.bounds.width - 10, y: document.bounds.height)
+        coordinator.updateSelection(from: startPoint, to: endPoint)
+        XCTAssertTrue(coordinator.hasMultiBlockSelection)
+
+        let combined = coordinator.selectedText()
+        XCTAssertTrue(combined.contains("USER_PROMPT_ALPHA"), "Must include user message text")
+        XCTAssertTrue(combined.contains("HEADING_BETA"), "Must include heading")
+        XCTAssertTrue(combined.contains("BULLET_GAMMA"), "Must include bullet item")
+        XCTAssertTrue(combined.contains("QUOTE_DELTA"), "Must include blockquote")
+        XCTAssertTrue(combined.contains("CODE_EPSILON"), "Must include code block")
+        XCTAssertTrue(combined.contains("CELL_ZETA\tCELL_ETA"), "Must join table cells on the same row with a tab")
+        XCTAssertTrue(combined.contains("TRAILING_PARAGRAPH_THETA"), "Must include trailing paragraph")
+
+        // 3. Verify copySelectedText writes the combined cross-block selection to the pasteboard.
+        XCTAssertTrue(coordinator.copySelectedText())
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), combined)
+
+        // 4. Verify clearSelection clears every participating block.
+        coordinator.clearSelection()
+        XCTAssertFalse(coordinator.hasMultiBlockSelection)
+        XCTAssertEqual(coordinator.selectedText(), "")
+    }
 }

@@ -25,6 +25,7 @@ final class CodeScrollViewPool {
             if text.window?.firstResponder === text {
                 text.window?.makeFirstResponder(nil)
             }
+            text.isMultiBlockSelected = false
             text.setSelectedRange(NSRange(location: 0, length: 0))
             text.textStorage?.setAttributedString(NSAttributedString())
             text.contentWidth = 0
@@ -54,8 +55,8 @@ final class CodeScrollViewPool {
 final class CodeViewportScrollCoordinator {
     private static let coordinators = NSMapTable<NSScrollView, CodeViewportScrollCoordinator>.weakToStrongObjects()
 
-    static let mountMargin: CGFloat = 500
-    static let keepAliveMargin: CGFloat = 1200
+    static let mountMargin: CGFloat = 160
+    static let keepAliveMargin: CGFloat = 600
 
     static func coordinator(for scrollView: NSScrollView) -> CodeViewportScrollCoordinator {
         if let existing = coordinators.object(forKey: scrollView) {
@@ -209,7 +210,7 @@ final class CodeViewportContainerView: NSView {
     }
 
     func evaluateVisibility() {
-        guard superview != nil else { return }
+        guard superview != nil, bounds.width > 1, bounds.height > 1 else { return }
         if let scrollCoordinator {
             scrollCoordinator.evaluate(self)
         } else if mountedScrollView == nil {
@@ -234,15 +235,21 @@ final class CodeViewportContainerView: NSView {
         scroll.translatesAutoresizingMaskIntoConstraints = true
         scroll.autoresizingMask = [.width, .height]
         scroll.frame = bounds
+        scroll.contentView.frame = scroll.bounds
         addSubview(scroll)
         mountedScrollView = scroll
-        coordinator.apply(to: scroll, restoreScrollOrigin: savedScrollOrigin)
-        scroll.layoutSubtreeIfNeeded()
+        let restoreOrigin = savedScrollOrigin != .zero
+            ? savedScrollOrigin
+            : CodeMetricsCache.savedScrollOrigin(for: coordinator.desiredCode)
+        coordinator.apply(to: scroll, restoreScrollOrigin: restoreOrigin, availableWidth: bounds.width)
     }
 
     func detachScrollView() {
         guard let scroll = mountedScrollView else { return }
         savedScrollOrigin = scroll.contentView.bounds.origin
+        if let code = coordinator?.desiredCode, !code.isEmpty {
+            CodeMetricsCache.storeSavedScrollOrigin(savedScrollOrigin, for: code)
+        }
         mountedScrollView = nil
         coordinator?.resetRenderedState()
         CodeScrollViewPool.shared.recycle(scroll)
@@ -253,6 +260,10 @@ final class CodeViewportContainerView: NSView {
         scrollCoordinator = nil
         enclosingTranscriptScrollView = nil
         if let scroll = mountedScrollView {
+            savedScrollOrigin = scroll.contentView.bounds.origin
+            if let code = coordinator?.desiredCode, !code.isEmpty {
+                CodeMetricsCache.storeSavedScrollOrigin(savedScrollOrigin, for: code)
+            }
             mountedScrollView = nil
             coordinator?.resetRenderedState()
             CodeScrollViewPool.shared.recycle(scroll)

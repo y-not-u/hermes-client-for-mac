@@ -123,7 +123,6 @@ private struct CodeBlockView: View, Equatable {
         .background {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color(red: 0.10, green: 0.11, blue: 0.13))
-                .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1.5)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -527,9 +526,100 @@ struct CodeContentView: NSViewRepresentable {
     // NSScrollView resizes NSTextView to its clip width while tiling. In unwrapped
     // mode keep the measured width so long lines remain horizontally reachable; in
     // wrapped mode track the clip width cleanly so text reflows on resize.
-    final class CodeTextView: NSTextView {
+    @MainActor
+    final class CodeTextView: NSTextView, TranscriptSelectableView {
         var wrapsLines: Bool = false
         var contentWidth: CGFloat = 0
+        var isMultiBlockSelected: Bool = false
+        var selectableTableRowID: String? = nil
+        private weak var selectionCoordinator: TranscriptSelectionCoordinator?
+
+        var selectableNSView: NSView { self }
+        var selectableTextLength: Int { (string as NSString).length }
+        var selectableSelectedRange: NSRange { selectedRange() }
+
+        func setSelectableRange(_ range: NSRange) {
+            if selectedRange() != range {
+                setSelectedRange(range)
+            }
+            needsDisplay = true
+        }
+
+        func selectableCharacterIndex(atWindowPoint point: NSPoint) -> Int {
+            transcriptCharacterIndex(atWindowPoint: point)
+        }
+
+        func selectableSubstring(for range: NSRange) -> String {
+            transcriptSubstring(for: range)
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            refreshSelectionCoordinator()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            refreshSelectionCoordinator()
+        }
+
+        private func refreshSelectionCoordinator() {
+            guard superview != nil else {
+                selectionCoordinator?.unregister(self)
+                selectionCoordinator = nil
+                return
+            }
+            if let scroll = TranscriptSelectionCoordinator.enclosingTranscriptScrollView(for: self) {
+                let coordinator = TranscriptSelectionCoordinator.coordinator(for: scroll)
+                if selectionCoordinator !== coordinator {
+                    selectionCoordinator?.unregister(self)
+                    selectionCoordinator = coordinator
+                    coordinator.register(self)
+                }
+            } else {
+                selectionCoordinator?.unregister(self)
+                selectionCoordinator = nil
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount >= 2 {
+                selectionCoordinator?.clearSelection(except: self)
+                super.mouseDown(with: event)
+                return
+            }
+            guard let coordinator = selectionCoordinator else {
+                super.mouseDown(with: event)
+                return
+            }
+            _ = coordinator.trackSelection(from: self, initialEvent: event)
+        }
+
+        override func copy(_ sender: Any?) {
+            if let coordinator = selectionCoordinator, coordinator.hasMultiBlockSelection {
+                if coordinator.copySelectedText() {
+                    return
+                }
+            }
+            super.copy(sender)
+        }
+
+        override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(copy(_:)),
+               let coordinator = selectionCoordinator,
+               coordinator.hasMultiBlockSelection {
+                return true
+            }
+            return super.validateUserInterfaceItem(item)
+        }
+
+        override func drawBackground(in rect: NSRect) {
+            super.drawBackground(in: rect)
+            if isMultiBlockSelected {
+                drawMultiBlockSelectionHighlight(in: rect)
+            }
+        }
+
         override func setFrameSize(_ newSize: NSSize) {
             let width = wrapsLines ? newSize.width : max(newSize.width, contentWidth)
             super.setFrameSize(NSSize(width: width, height: newSize.height))
@@ -642,9 +732,12 @@ struct CodeContentView: NSViewRepresentable {
 
         func acquireScrollView() -> CodeScrollView {
             let scroll = CodeScrollViewPool.shared.acquire {
+                let codeBg = NSColor(calibratedRed: 0.10, green: 0.11, blue: 0.13, alpha: 1)
                 let scroll = CodeScrollView()
-                scroll.drawsBackground = false
-                scroll.contentView.drawsBackground = false
+                scroll.drawsBackground = true
+                scroll.backgroundColor = codeBg
+                scroll.contentView.drawsBackground = true
+                scroll.contentView.backgroundColor = codeBg
                 scroll.autohidesScrollers = true
                 scroll.scrollerStyle = .overlay
                 let text = CodeTextView()
@@ -662,7 +755,8 @@ struct CodeContentView: NSViewRepresentable {
                 text.isGrammarCheckingEnabled = false
                 text.smartInsertDeleteEnabled = false
                 text.layoutManager?.allowsNonContiguousLayout = true
-                text.drawsBackground = false
+                text.drawsBackground = true
+                text.backgroundColor = codeBg
                 text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
                 text.isVerticallyResizable = true
                 text.textContainerInset = NSSize(width: CodeContentView.inset, height: CodeContentView.inset)
@@ -760,7 +854,7 @@ struct CodeContentView: NSViewRepresentable {
             scroll.recordWrappedLayoutSize(scroll.contentView.bounds.size)
         }
 
-        func apply(to scroll: CodeScrollView, restoreScrollOrigin: NSPoint = .zero) {
+        func apply(to scroll: CodeScrollView, restoreScrollOrigin: NSPoint = .zero, availableWidth: CGFloat? = nil) {
             scroll.setAccessibilityLabel(L10n.tr("代码，可选择和滚动", "Code, selectable and scrollable"))
             let code = desiredCode
             let fontSize = desiredFontSize
@@ -826,7 +920,9 @@ struct CodeContentView: NSViewRepresentable {
                     storage.append(NSAttributedString(string: suffix, attributes: attributes))
                     storage.endEditing()
                 } else {
-                    text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
+                    text.textStorage?.setAttributedString(
+                        CodeMetricsCache.attributedString(for: code, fontSize: fontSize, wrapLines: true)
+                    )
                 }
 
                 renderedCode = code
@@ -834,7 +930,7 @@ struct CodeContentView: NSViewRepresentable {
                 renderedWrapLines = true
                 renderedDocumentHeight = height
 
-                let clipWidth = scroll.contentView.bounds.width
+                let clipWidth = availableWidth ?? scroll.contentView.bounds.width
                 if clipWidth > 1 {
                     applyWrappedLayout(to: scroll, clipWidth: clipWidth)
                 } else {
@@ -906,7 +1002,9 @@ struct CodeContentView: NSViewRepresentable {
 
                     text.textContainer?.containerSize = NSSize(width: max(1, width - CodeContentView.inset * 2), height: CGFloat.greatestFiniteMagnitude)
                     text.contentWidth = max(1, width)
-                    text.textStorage?.setAttributedString(NSAttributedString(string: code, attributes: attributes))
+                    text.textStorage?.setAttributedString(
+                        CodeMetricsCache.attributedString(for: code, fontSize: fontSize, wrapLines: false)
+                    )
                 }
 
                 text.frame = NSRect(x: 0, y: 0, width: max(1, width), height: height)
@@ -923,7 +1021,9 @@ struct CodeContentView: NSViewRepresentable {
 
             if restoreScrollOrigin != .zero {
                 let docSize = text.frame.size
-                let clipSize = scroll.contentView.bounds.size
+                let clipSize = scroll.contentView.bounds.width > 1
+                    ? scroll.contentView.bounds.size
+                    : scroll.bounds.size
                 let maxX = max(0, docSize.width - clipSize.width)
                 let maxY = max(0, docSize.height - clipSize.height)
                 let clamped = NSPoint(
@@ -1051,6 +1151,11 @@ final class MarkdownTableBlockCache {
     }
 }
 
+private enum MarkdownGroupedBlock: Equatable {
+    case richText([String])
+    case table(MarkdownTable)
+}
+
 private struct MarkdownTextBlock: View, Equatable {
     let text: String
     let fontSize: Double
@@ -1060,15 +1165,39 @@ private struct MarkdownTextBlock: View, Equatable {
         lhs.text == rhs.text && lhs.fontSize == rhs.fontSize
     }
 
+    private func groupedBlocks() -> [MarkdownGroupedBlock] {
+        let rawBlocks = blocksCache.blocks(in: text)
+        var result: [MarkdownGroupedBlock] = []
+        var pendingLines: [String] = []
+
+        func flushLines() {
+            guard !pendingLines.isEmpty else { return }
+            result.append(.richText(pendingLines))
+            pendingLines.removeAll(keepingCapacity: true)
+        }
+
+        for block in rawBlocks {
+            switch block {
+            case .line(let line):
+                pendingLines.append(line)
+            case .table(let table):
+                flushLines()
+                result.append(.table(table))
+            }
+        }
+        flushLines()
+        return result
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocksCache.blocks(in: text).enumerated()), id: \.offset) { _, block in
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(groupedBlocks().enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .table(let table):
                     MarkdownTableView(table: table, fontSize: ChatTypography.scaled(13.5, for: fontSize))
                         .equatable()
-                case .line(let line):
-                    MarkdownLineView(line: line, fontSize: fontSize)
+                case .richText(let lines):
+                    MarkdownRichTextView(lines: lines, fontSize: fontSize)
                         .equatable()
                 }
             }

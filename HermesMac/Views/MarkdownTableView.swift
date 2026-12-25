@@ -18,12 +18,27 @@ import AppKit
         init(source: String, header: Bool, fontSize: CGFloat) {
             content = InlineMarkdown.parse(source)
             let measured = NSMutableAttributedString(attributedString: NSAttributedString(content))
+            let fullRange = NSRange(location: 0, length: measured.length)
+            if fullRange.length > 0 {
+                measured.addAttribute(.foregroundColor, value: NSColor.labelColor, range: fullRange)
+            }
             for run in content.runs {
+                let nsRange = NSRange(run.range, in: content)
                 let intent = run.inlinePresentationIntent ?? []
                 let weight: NSFont.Weight = intent.contains(.stronglyEmphasized) ? .bold : header ? .semibold : .regular
                 var font = intent.contains(.code) ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight) : NSFont.systemFont(ofSize: fontSize, weight: weight)
                 if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-                measured.addAttribute(.font, value: font, range: NSRange(run.range, in: content))
+                measured.addAttribute(.font, value: font, range: nsRange)
+                if intent.contains(.code) {
+                    measured.addAttribute(.backgroundColor, value: NSColor.labelColor.withAlphaComponent(0.06), range: nsRange)
+                }
+                if intent.contains(.strikethrough) {
+                    measured.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: nsRange)
+                }
+                if let link = run.link {
+                    measured.addAttribute(.link, value: link, range: nsRange)
+                    measured.addAttribute(.foregroundColor, value: NSColor.linkColor, range: nsRange)
+                }
             }
             self.measured = measured
             idealWidth = ceil(measured.size().width)
@@ -168,7 +183,7 @@ struct MarkdownTableView: View, Equatable {
         ScrollView(.horizontal) {
             VStack(spacing: 0) {
                 ForEach(layout.cells.indices, id: \.self) { index in
-                    row(layout.cells[index], widths: layout.widths, height: layout.rowHeights[index], header: index == 0)
+                    row(layout.cells[index], rowIndex: index, widths: layout.widths, height: layout.rowHeights[index], header: index == 0)
                         .background(Color.secondary.opacity(index == 0 ? 0.09 : index.isMultiple(of: 2) ? 0.055 : 0.025))
                 }
             }
@@ -183,37 +198,29 @@ struct MarkdownTableView: View, Equatable {
         // height through Grid while the transcript is also laying out/scrolling.
         .frame(height: layout.height)
         .padding(.bottom, 4)
-        .textSelection(.enabled)
     }
 
-    private func alignment(for column: Int) -> SwiftUI.Alignment {
+    private func nsTextAlignment(for column: Int) -> NSTextAlignment {
         switch table.alignments[column] {
-        case .leading: return .leading
+        case .leading: return .left
         case .center: return .center
-        case .trailing: return .trailing
+        case .trailing: return .right
         }
     }
 
-    private func textAlignment(for column: Int) -> TextAlignment {
-        switch table.alignments[column] {
-        case .leading: return .leading
-        case .center: return .center
-        case .trailing: return .trailing
-        }
-    }
-
-    private func row(_ cells: [MarkdownTableLayoutCache.Cell], widths: [CGFloat], height: CGFloat, header: Bool) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+    private func row(_ cells: [MarkdownTableLayoutCache.Cell], rowIndex: Int, widths: [CGFloat], height: CGFloat, header: Bool) -> some View {
+        let rowID = "\(ObjectIdentifier(cache))-\(rowIndex)"
+        return HStack(alignment: .top, spacing: 0) {
             ForEach(table.headers.indices, id: \.self) { column in
-                Text(cells[column].content)
-                    .modifier(MarkdownLinkCursor(enabled: cells[column].content.runs.contains { $0.link != nil }))
-                    .environment(\.openURL, MarkdownLinkAction.handler)
-                    .font(.system(size: fontSize, weight: header ? .semibold : .regular))
-                    .multilineTextAlignment(textAlignment(for: column))
-                    .frame(width: widths[column], alignment: alignment(for: column))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                MarkdownTableCellTextView(
+                    attributedString: cells[column].measured,
+                    alignment: nsTextAlignment(for: column),
+                    rowID: rowID
+                )
+                .equatable()
+                .frame(width: widths[column], alignment: .topLeading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
         }
         .frame(height: height, alignment: .top)

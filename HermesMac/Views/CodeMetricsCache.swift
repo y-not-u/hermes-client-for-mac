@@ -35,6 +35,9 @@ final class CodeMetricsCache {
         var wrappedMetrics: [WrappedKey: CodeContentView.WrappedMetrics] = [:]
         var maxWidthOrder: [CGFloat] = []
         var maxWidths: [CGFloat: CGFloat] = [:]
+        var attributedOrder: [AttributesKey] = []
+        var attributedStrings: [AttributesKey: NSAttributedString] = [:]
+        var savedScrollOrigin: NSPoint = .zero
 
         init(summary: TextSummary) {
             self.summary = summary
@@ -181,6 +184,45 @@ final class CodeMetricsCache {
             entry.maxWidthOrder.append(fontSize)
         }
         entry.maxWidths[fontSize] = width
+    }
+
+    @MainActor
+    static func attributedString(for code: String, fontSize: CGFloat, wrapLines: Bool) -> NSAttributedString {
+        let attributes = textAttributes(for: fontSize, wrapLines: wrapLines)
+        let utf8Count = code.utf8.count
+        guard utf8Count <= maxCachedUTF8Bytes else {
+            return NSAttributedString(string: code, attributes: attributes)
+        }
+        let entry = entry(for: code)
+        let key = AttributesKey(fontSize: fontSize, wrapLines: wrapLines)
+        if let cached = entry.attributedStrings[key] {
+            return cached
+        }
+        let built = NSAttributedString(string: code, attributes: attributes)
+        if entry.attributedOrder.count >= 2, let evicted = entry.attributedOrder.first {
+            entry.attributedOrder.removeFirst()
+            entry.attributedStrings.removeValue(forKey: evicted)
+        }
+        entry.attributedOrder.append(key)
+        entry.attributedStrings[key] = built
+        return built
+    }
+
+    @MainActor
+    static func savedScrollOrigin(for code: String) -> NSPoint {
+        let utf8Count = code.utf8.count
+        guard utf8Count <= maxCachedUTF8Bytes,
+              let entry = sharedCache.object(forKey: code as NSString) else {
+            return .zero
+        }
+        return entry.savedScrollOrigin
+    }
+
+    @MainActor
+    static func storeSavedScrollOrigin(_ origin: NSPoint, for code: String) {
+        let utf8Count = code.utf8.count
+        guard utf8Count <= maxCachedUTF8Bytes else { return }
+        entry(for: code).savedScrollOrigin = origin
     }
 
     private static func entry(for code: String) -> CacheEntry {
