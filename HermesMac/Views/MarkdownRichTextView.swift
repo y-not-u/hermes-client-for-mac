@@ -401,6 +401,32 @@ final class MarkdownRichTextNSView: NSTextView, TranscriptSelectableView {
         return super.validateUserInterfaceItem(item)
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        let sizeChanged = abs(frame.size.width - newSize.width) > 0.5 || abs(frame.size.height - newSize.height) > 0.5
+        super.setFrameSize(newSize)
+        syncTextContainerSize(forceDisplay: sizeChanged)
+    }
+
+    override func layout() {
+        super.layout()
+        syncTextContainerSize(forceDisplay: false)
+    }
+
+    private func syncTextContainerSize(forceDisplay: Bool) {
+        guard let textContainer else { return }
+        let targetWidth = max(1, bounds.width)
+        let targetSize = NSSize(width: targetWidth, height: CGFloat.greatestFiniteMagnitude)
+        let containerChanged = abs(textContainer.containerSize.width - targetSize.width) > 0.5
+            || textContainer.containerSize.height < max(1, bounds.height)
+        if containerChanged {
+            textContainer.containerSize = targetSize
+        }
+        if containerChanged || forceDisplay {
+            layoutManager?.ensureLayout(for: textContainer)
+            needsDisplay = true
+        }
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawBlockDecorations(in: rect)
@@ -503,6 +529,7 @@ struct MarkdownRichTextView: NSViewRepresentable, Equatable {
         view.isVerticallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
         view.layoutManager?.allowsNonContiguousLayout = true
@@ -524,6 +551,7 @@ struct MarkdownRichTextView: NSViewRepresentable, Equatable {
         let previousSelection = coordinator.renderedLines == lines ? view.selectedRange() : nil
         let attributed = MarkdownRichTextCache.shared.attributedString(for: lines, fontSize: fontSize)
         view.textStorage?.setAttributedString(attributed)
+        view.needsDisplay = true
         coordinator.renderedLines = lines
         coordinator.renderedFontSize = fontSize
         if let previousSelection, previousSelection.location + previousSelection.length <= attributed.length {
@@ -592,6 +620,7 @@ struct MarkdownTableCellTextView: NSViewRepresentable, Equatable {
         view.isVerticallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
         view.linkTextAttributes = [
@@ -620,6 +649,7 @@ struct MarkdownTableCellTextView: NSViewRepresentable, Equatable {
         style.alignment = alignment
         mutable.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: mutable.length))
         view.textStorage?.setAttributedString(mutable)
+        view.needsDisplay = true
         coordinator.lastAttributed = attributedString
         coordinator.lastAlignment = alignment
     }

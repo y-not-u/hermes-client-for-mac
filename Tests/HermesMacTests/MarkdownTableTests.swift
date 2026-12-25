@@ -226,4 +226,41 @@ import AppKit
         XCTAssertEqual(oversizedLayout.cells.count, 601)
         XCTAssertFalse(MarkdownTableLayoutCache.hasSharedCacheEntry(for: oversizedTable, fontSize: 13.5))
     }
+
+    func testTableCellsHaveNonZeroTextContainerAndLaidOutGlyphsImmediately() throws {
+        _ = NSApplication.shared
+        let table = MarkdownTable(
+            headers: ["项目", "扩容前", "扩容后"],
+            alignments: [.leading, .trailing, .trailing],
+            rows: [["CPU", "1 核", "**2 核**"], ["内存", "2 GB", "**3 GB**"]]
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: MarkdownTableView(table: table, fontSize: 13.5))
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        hosting.layoutSubtreeIfNeeded()
+
+        func richViews(in view: NSView) -> [MarkdownRichTextNSView] {
+            var result: [MarkdownRichTextNSView] = []
+            if let tv = view as? MarkdownRichTextNSView { result.append(tv) }
+            for sub in view.subviews { result.append(contentsOf: richViews(in: sub)) }
+            return result
+        }
+
+        let cells = richViews(in: hosting)
+        XCTAssertEqual(cells.count, 9, "All 3x3 table cells must be mounted")
+        for cell in cells {
+            let container = try XCTUnwrap(cell.textContainer)
+            let layoutManager = try XCTUnwrap(cell.layoutManager)
+            XCTAssertGreaterThan(container.containerSize.width, 1, "Cell container width must be positive")
+            XCTAssertGreaterThan(container.containerSize.height, 100, "Cell container height must not remain zero")
+            let used = layoutManager.usedRect(for: container)
+            XCTAssertGreaterThan(used.height, 0, "Cell '\(cell.string)' must lay out visible glyphs immediately without hover")
+        }
+    }
 }

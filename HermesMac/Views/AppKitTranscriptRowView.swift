@@ -825,6 +825,7 @@ final class AppKitMessageRowView: NSView {
         view.isVerticallyResizable = false
         view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.heightTracksTextView = false
         view.layoutManager?.allowsNonContiguousLayout = true
