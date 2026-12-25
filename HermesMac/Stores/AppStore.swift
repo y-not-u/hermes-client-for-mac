@@ -1121,20 +1121,6 @@ enum ConnectionStatus: Equatable {
         }
     }
 
-    func pendingClarify(preferring key: ConversationKey? = nil) -> (conversation: Conversation, request: ClarifyRequest)? {
-        guard connected else { return nil }
-        func pending(in c: Conversation) -> ClarifyRequest? {
-            guard c.key.service == service, !c.inboxResult, !c.uncertain else { return nil }
-            return c.clarifyRequests.first { !$0.deferred }
-        }
-        if let key, let c = conversations[key], let request = pending(in: c) { return (c, request) }
-        if let current, let request = pending(in: current) { return (current, request) }
-        for c in conversations.values {
-            if let request = pending(in: c) { return (c, request) }
-        }
-        return nil
-    }
-
     private func notifyPendingClarifications(in c: Conversation) {
         guard !c.inboxResult else { return }
         c.notifiedClarifyIDs.formIntersection(c.clarifyRequests.map(\.id))

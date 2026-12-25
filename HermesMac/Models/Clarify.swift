@@ -60,7 +60,6 @@ struct ClarifyRequest: Identifiable, Equatable {
     var lockedAnswers: [String: String] = [:]
     /// The question currently accepting free text (an open-ended question, or "Other" picked).
     var typingQID: String?
-    var deferred = false
     var drafts: [String: String] = [:]
     var selectedChoices: [String: [String]] = [:]
 
@@ -103,7 +102,6 @@ struct ClarifyRequest: Identifiable, Equatable {
     /// re-delivers the request without them, and the user should not lose what they already picked.
     func mergingStaged(_ other: ClarifyRequest) -> ClarifyRequest {
         var merged = self
-        merged.deferred = other.deferred
         merged.drafts = drafts.merging(other.drafts) { _, staged in staged }
         merged.selectedChoices = selectedChoices.merging(other.selectedChoices) { _, staged in staged }
         if other.typingQID != nil { merged.typingQID = other.typingQID }

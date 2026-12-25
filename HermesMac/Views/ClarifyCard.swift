@@ -1,39 +1,5 @@
 import SwiftUI
 
-/// Read the live request on every edit, including when the server advances the queue.
-struct ClarifyPanel: View {
-    let store: AppStore
-    @State private var answering: ConversationKey?
-
-    var body: some View {
-        if let (conversation, request) = store.pendingClarify(preferring: answering) {
-            let key = conversation.key
-            let title = store.sessions[key.profile]?.first { $0.id == key.storedID }?.title ?? key.storedID
-            VStack(spacing: 12) {
-                HStack {
-                    Text("\(key.profile) · \(title)")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button(L10n.tr("稍后回答", "Answer Later")) {
-                        guard let index = conversation.clarifyRequests.firstIndex(where: { $0.id == request.id }) else { return }
-                        conversation.clarifyRequests[index].deferred = true
-                    }
-                    .disabled(conversation.submittingClarify.contains(request.id))
-                }
-                ScrollView {
-                    ClarifyCard(request: request, conversation: conversation, store: store)
-                }
-                .id(request.id)
-                .frame(maxHeight: 460)
-            }
-            .padding(18)
-            .frame(width: 560)
-            .onChange(of: key, initial: true) { _, key in answering = key }
-        }
-    }
-}
-
 /// Server→client `clarify` card: the agent asked the user one to five questions and is blocked
 /// until this card answers. Choices mirror the server contract — a card always offers "Other"
 /// free text, multi-select answers are sent as a JSON array, and "取消本轮提问" declines them all.

@@ -1144,7 +1144,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
                                                      "params": .object(["type": .string(type), "payload": payload])])])
         }
         try await deliver("clr-1")
-        try await eventually { store.pendingClarify()?.request.id == "clr-1" }
+        try await eventually { c.clarifyRequests.first?.id == "clr-1" }
         let request = try XCTUnwrap(c.clarifyRequests.first)
         XCTAssertTrue(c.approvals.isEmpty)
         let qid = try XCTUnwrap(request.questions.first?.qid)
@@ -1178,7 +1178,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(c.clarifyErrors.isEmpty)
     }
 
-    func testClarifyPresentsAndWithdrawsWindowSheet() async throws {
+    func testClarifyStaysInlineInOriginatingChat() async throws {
         _ = NSApplication.shared
         let (store, client, defaults, name) = try await prepare()
         defer { client.disconnect(); defaults.removePersistentDomain(forName: name) }
@@ -1194,10 +1194,25 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertNil(window.attachedSheet)
         try await deliverClarify(conversation.key.storedID)
-        try await eventually { window.attachedSheet != nil }
+        try await eventually { conversation.clarifyRequests.count == 1 }
+        let request = try XCTUnwrap(conversation.clarifyRequests.first)
+        store.editClarifyDraft(request, conversation: conversation, qid: "q2", text: "inline answer")
+        func containsAnswer(_ view: NSView) -> Bool {
+            if let editor = view as? NSTextView, editor.string == "inline answer" { return true }
+            return view.subviews.contains(where: containsAnswer)
+        }
+        let content = try XCTUnwrap(window.contentView)
+        try await eventually { containsAnswer(content) }
+        XCTAssertNil(window.attachedSheet)
+        store.newSession()
+        XCTAssertNil(store.current)
+        XCTAssertTrue(store.profileApproval(conversation.key.profile))
+        await store.openSession(conversation.key.storedID)
+        try await eventually { containsAnswer(content) }
+        XCTAssertNil(window.attachedSheet)
         _ = try await fixture(["action": .string("cancel_request"), "stored_id": .string(conversation.key.storedID),
                                "id": .string("srq-clarify"), "reason": .string("timeout")])
-        try await eventually { window.attachedSheet == nil }
+        try await eventually { conversation.clarifyRequests.isEmpty && !containsAnswer(content) }
     }
 
     func testClarifyRequestIsAnsweredAndCleared() async throws {
@@ -1212,7 +1227,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
 
         let request = try XCTUnwrap(conversation.clarifyRequests.first)
         XCTAssertEqual(notifications.count, 1)
-        XCTAssertEqual(store.pendingClarify()?.request.id, "srq-clarify")
+        XCTAssertEqual(request.id, "srq-clarify")
         XCTAssertEqual(request.questions.map(\.qid), ["q0", "q1", "q2"])
         XCTAssertFalse(request.isComplete)
         // An incomplete card never submits.
@@ -1230,7 +1245,6 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
 
         await store.submitClarify(conversation.clarifyRequests[0], conversation: conversation)
         XCTAssertTrue(conversation.clarifyRequests.isEmpty)
-        XCTAssertNil(store.pendingClarify())
         XCTAssertNil(conversation.clarifyErrors[request.id])
         XCTAssertTrue(conversation.submittingClarify.isEmpty)
 
@@ -1282,7 +1296,7 @@ private final class StartupOfflineProtocol: URLProtocol, @unchecked Sendable {
         await store.openSession(conversation.key.storedID)
         try await eventually { !conversation.clarifyRequests.isEmpty }
         let request = try XCTUnwrap(conversation.clarifyRequests.first)
-        XCTAssertEqual(store.pendingClarify()?.request.id, "srq-resume")
+        XCTAssertEqual(request.id, "srq-resume")
         XCTAssertEqual(request.questions.map(\.qid), ["q0", "q1", "q2"])
     }
 

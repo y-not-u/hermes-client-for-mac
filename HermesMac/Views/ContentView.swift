@@ -41,10 +41,6 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: Binding(get: { store.pendingClarify() != nil }, set: { _ in })) {
-            ClarifyPanel(store: store)
-                .interactiveDismissDisabled()
-        }
         .background(WindowAccessor { window in
             window.identifier = AppDelegate.mainWindowIdentifier
             window.titleVisibility = .hidden
