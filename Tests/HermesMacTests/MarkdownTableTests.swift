@@ -263,4 +263,16 @@ import AppKit
             XCTAssertGreaterThan(used.height, 0, "Cell '\(cell.string)' must lay out visible glyphs immediately without hover")
         }
     }
+
+    func testTableHorizontalScrollForwardsVerticalScrollWheelToTranscript() {
+        // Vertical scroll must always forward to the enclosing transcript, even when horizontally scrollable.
+        XCTAssertTrue(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: 0, deltaY: -12, canScrollHorizontally: true))
+        XCTAssertTrue(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: 4, deltaY: -12, canScrollHorizontally: true))
+        XCTAssertTrue(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: 0, deltaY: 10, canScrollHorizontally: false))
+
+        // Horizontal scroll forwards when the table fits without overflow, and stays in table when overflowing.
+        XCTAssertTrue(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: 12, deltaY: 0, canScrollHorizontally: false))
+        XCTAssertFalse(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: 12, deltaY: 0, canScrollHorizontally: true))
+        XCTAssertFalse(MarkdownTableHorizontalScrollView.shouldForwardScrollWheel(deltaX: -15, deltaY: 4, canScrollHorizontally: true))
+    }
 }

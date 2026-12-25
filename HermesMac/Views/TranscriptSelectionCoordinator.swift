@@ -40,6 +40,7 @@ final class TranscriptSelectionCoordinator {
             }
             if let scroll = current as? NSScrollView,
                !(scroll is CodeContentView.CodeScrollView),
+               !(scroll is MarkdownTableHorizontalScrollView),
                !(scroll.documentView is NSTextView),
                scroll.hasVerticalScroller || scroll.bounds.height >= 200 {
                 // Skip horizontal-only scroll views (such as MarkdownTableView's horizontal scroller).

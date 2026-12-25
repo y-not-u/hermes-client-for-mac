@@ -169,6 +169,126 @@ import AppKit
     }
 }
 
+/// Horizontal-only `OverlayScrollView` for Markdown tables that always forwards
+/// vertical scroll-wheel / trackpad gestures (and horizontal gestures when the
+/// table fits without overflow) to the enclosing transcript scroll view.
+final class MarkdownTableHorizontalScrollView: OverlayScrollView {
+    override var hasHorizontalScroller: Bool {
+        didSet {
+            if hasHorizontalScroller, !(horizontalScroller is TransparentOverlayScroller) {
+                horizontalScroller = TransparentOverlayScroller()
+            }
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        hasVerticalScroller = false
+        hasHorizontalScroller = false
+        autohidesScrollers = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        hasVerticalScroller = false
+        hasHorizontalScroller = false
+        autohidesScrollers = true
+    }
+
+    static func shouldForwardScrollWheel(
+        deltaX: CGFloat,
+        deltaY: CGFloat,
+        canScrollHorizontally: Bool
+    ) -> Bool {
+        if !canScrollHorizontally {
+            return true
+        }
+        return abs(deltaY) >= abs(deltaX)
+    }
+
+    private func updateHorizontalScrollerVisibility() {
+        let docWidth = documentView?.frame.width ?? 0
+        let clipWidth = contentView.bounds.width
+        let needsHorizontal = clipWidth > 1 && docWidth > clipWidth + 0.5
+        if hasHorizontalScroller != needsHorizontal {
+            hasHorizontalScroller = needsHorizontal
+        }
+        if !needsHorizontal && contentView.bounds.origin.x != 0 {
+            contentView.scroll(to: NSPoint(x: 0, y: contentView.bounds.origin.y))
+            reflectScrolledClipView(contentView)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updateHorizontalScrollerVisibility()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let docWidth = documentView?.frame.width ?? 0
+        let clipWidth = contentView.bounds.width
+        let canScrollHorizontally = clipWidth > 1 && docWidth > clipWidth + 0.5
+        if Self.shouldForwardScrollWheel(
+            deltaX: event.scrollingDeltaX,
+            deltaY: event.scrollingDeltaY,
+            canScrollHorizontally: canScrollHorizontally
+        ) {
+            if let enclosing = enclosingScrollViewForForwarding() {
+                enclosing.scrollWheel(with: event)
+            } else {
+                nextResponder?.scrollWheel(with: event)
+            }
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    private func enclosingScrollViewForForwarding() -> NSScrollView? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let scroll = current as? NSScrollView, scroll !== self {
+                return scroll
+            }
+            ancestor = current.superview
+        }
+        return nil
+    }
+}
+
+private struct MarkdownTableHorizontalScrollContainer<Content: View>: NSViewRepresentable {
+    let contentWidth: CGFloat
+    let contentHeight: CGFloat
+    let content: Content
+
+    func makeNSView(context: Context) -> MarkdownTableHorizontalScrollView {
+        let scroll = MarkdownTableHorizontalScrollView()
+        let host = NSHostingView(rootView: content)
+        host.frame = NSRect(x: 0, y: 0, width: max(1, contentWidth), height: max(1, contentHeight))
+        scroll.documentView = host
+        return scroll
+    }
+
+    func updateNSView(_ scroll: MarkdownTableHorizontalScrollView, context: Context) {
+        let targetSize = NSSize(width: max(1, contentWidth), height: max(1, contentHeight))
+        if let host = scroll.documentView as? NSHostingView<Content> {
+            host.rootView = content
+            if abs(host.frame.width - targetSize.width) > 0.5 || abs(host.frame.height - targetSize.height) > 0.5 {
+                host.frame = NSRect(origin: .zero, size: targetSize)
+            }
+        } else {
+            let host = NSHostingView(rootView: content)
+            host.frame = NSRect(origin: .zero, size: targetSize)
+            scroll.documentView = host
+        }
+        scroll.needsLayout = true
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownTableHorizontalScrollView, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite ? max(1, $0) : nil } ?? max(1, contentWidth)
+        return CGSize(width: width, height: max(1, contentHeight))
+    }
+}
+
 struct MarkdownTableView: View, Equatable {
     let table: MarkdownTable
     let fontSize: CGFloat
@@ -180,8 +300,11 @@ struct MarkdownTableView: View, Equatable {
 
     var body: some View {
         let layout = cache.layout(for: table, fontSize: fontSize)
-        ScrollView(.horizontal) {
-            VStack(spacing: 0) {
+        let totalWidth = layout.widths.reduce(0) { $0 + $1 + 24 }
+        MarkdownTableHorizontalScrollContainer(
+            contentWidth: totalWidth,
+            contentHeight: layout.height,
+            content: VStack(spacing: 0) {
                 ForEach(layout.cells.indices, id: \.self) { index in
                     row(layout.cells[index], rowIndex: index, widths: layout.widths, height: layout.rowHeights[index], header: index == 0)
                         .background(Color.secondary.opacity(index == 0 ? 0.09 : index.isMultiple(of: 2) ? 0.055 : 0.025))
@@ -192,8 +315,7 @@ struct MarkdownTableView: View, Equatable {
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
-        }
-        .cleanScrollBars()
+        )
         // A nested horizontal scroll view must not derive an unbounded ideal
         // height through Grid while the transcript is also laying out/scrolling.
         .frame(height: layout.height)
